@@ -27,7 +27,7 @@ After `project`: `npx prism-code lock`, then `npx prism-code build`.
   13,302.
 - An array of more than 32 numbers (a vertex buffer) is an asset: the model
   holds its BLAKE3 label and count, and the bytes are a file named by that
-  label in `app/view/assets/`, so the holo carries them. `generate` refuses
+  label in `app/assets/`, beside the model. `generate` refuses
   bytes that are missing or are not the bytes the label names.
 - A matrix is one whole number: a leading 1, then its 16 bit patterns. One
   literal loads faster than a list of sixteen.
@@ -121,6 +121,6 @@ What is carried, each with its reason in `frontier.toml`: `float`,
   proving, so reusing proofs per chunk would not help. Any change to a scene
   loads the whole scene again, because prism-code keys its cache on the
   whole model.
-- Assets no longer named by a scene are left in `app/view/assets/`.
+- Assets no longer named by a scene are left in `app/assets/`.
 - An asset's numbers are not read by the model: it states only the label
   and the count. NaN is refused when the scene is projected.

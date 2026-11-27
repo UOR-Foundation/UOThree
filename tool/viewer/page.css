@@ -1,0 +1,11 @@
+html, body { margin: 0; height: 100%; background: #0e1116; overflow: hidden; }
+#stage { display: block; width: 100vw; height: 100vh; }
+#panel {
+  position: fixed; left: 12px; top: 12px; max-width: 420px; padding: 10px 14px;
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #dfe6ee; background: rgba(14, 17, 22, 0.78); border: 1px solid #2a3340; border-radius: 6px;
+}
+#panel p { margin: 0; }
+#panel .title { font-size: 14px; font-weight: 600; color: #ffffff; margin-bottom: 4px; }
+#panel .head { margin-top: 8px; color: #8fb8ff; }
+#panel .warn { color: #ffb86b; }

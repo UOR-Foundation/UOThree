@@ -79,7 +79,7 @@ const DEFECTS = [
     expect: 'asset.label-mismatch',
     plant: (dir) => {
       uothree(dir, 'project', join(tool, 'fixtures/mesh.mjs'), '--into', dir);
-      const assets = join(dir, 'app/view/assets');
+      const assets = join(dir, 'app/assets');
       const file = join(assets, readdirSync(assets).sort()[0]);
       const bytes = readFileSync(file);
       bytes[5] ^= 1;

@@ -5,6 +5,7 @@
 //   uothree project <scene.json | scene.mjs> --into <prism-app>   Three.js -> LexLean
 //   uothree generate <prism-app> --out <scene.json>               LexLean -> Three.js
 //   uothree check <scene.json | scene.mjs> --against <prism-app>  exit 1 when the model is not the scene's projection
+//   uothree view <prism-app> [--name <title>]                     write the app's page: Three.js drawing the model's scene
 // Rules:
 //   uothree project-rules <rules.js> --into <prism-app>           JavaScript -> LexLean, with frontier.toml
 //   uothree generate-rules <prism-app> --out <rules.mjs>          LexLean -> JavaScript
@@ -12,7 +13,8 @@
 //
 // A scene.json is what scene.toJSON() returns. A scene.mjs exports a function (default, or named `scene`) that
 // returns a THREE.Scene; it is run here, in this process, to take its toJSON. A rules file is only read, never run.
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Refusal, digestOf, fromCanonical, toCanonical } from './src/canon.mjs';
@@ -80,7 +82,7 @@ function sceneProjection(json, appDir) {
   for (const part of parts) files.set(`app/src/${part.module}.lex.tex`, part.text);
   // A part left from a larger scene projected before is removed: null means the file must not be there.
   for (const name of readdirSync(join(appDir, 'app', 'src'))) if (new RegExp(`^${module}\\d+\\.lex\\.tex$`).test(name) && !files.has(`app/src/${name}`)) files.set(`app/src/${name}`, null);
-  // An asset is a file named by its label, in the page folder, so the holo carries it and its label covers it.
+  // An asset is a file named by its label, beside the model. The page made by `view` carries the scene itself.
   for (const [label, bytes] of assets) files.set(assetPath(label), bytes);
   return { doc, files, assets, parts };
 }
@@ -109,7 +111,9 @@ function rulesProjection(source, file, appDir) {
   return { lifted, files };
 }
 
-const assetPath = (label) => `app/view/assets/${label.slice(7)}.bin`;
+/** The most a page may be and still open in a holospace, less room for the files the build adds. */
+const VIEW_BYTES = 4000000;
+const assetPath = (label) => `app/assets/${label.slice(7)}.bin`;
 const flag = (args, name) => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1]; };
 const write = (appDir, files) => {
   for (const [path, text] of files) {
@@ -120,6 +124,16 @@ const write = (appDir, files) => {
 };
 const same = (had, want) => (typeof want === 'string' ? had.toString('utf8') === want : Buffer.compare(had, Buffer.from(want)) === 0);
 const staleIn = (appDir, files) => [...files].filter(([path, want]) => (want === null ? existsSync(join(appDir, path)) : !existsSync(join(appDir, path)) || !same(readFileSync(join(appDir, path)), want))).map(([path]) => path);
+
+/** A Prism app's scene, read from its model: the document, and the Three.js JSON generated from it. */
+function readModel(app) {
+  const source = join(app, 'app', 'src');
+  const texts = [readFileSync(join(source, `${SCENE.module}.lex.tex`), 'utf8')];
+  while (existsSync(join(source, `${SCENE.module}${texts.length}.lex.tex`))) texts.push(readFileSync(join(source, `${SCENE.module}${texts.length}.lex.tex`), 'utf8'));
+  const doc = parseParts(texts);
+  const asset = (label) => (existsSync(join(app, assetPath(label))) ? new Uint8Array(readFileSync(join(app, assetPath(label)))) : undefined);
+  return { doc, scene: fromCanonical(doc, asset), parts: texts.length };
+}
 
 async function main([verb, target, ...rest]) {
   const started = performance.now();
@@ -136,14 +150,30 @@ async function main([verb, target, ...rest]) {
     return 0;
   }
   if (verb === 'generate' && target && out) {
-    const source = join(resolve(target), 'app', 'src');
-    const texts = [readFileSync(join(source, `${SCENE.module}.lex.tex`), 'utf8')];
-    while (existsSync(join(source, `${SCENE.module}${texts.length}.lex.tex`))) texts.push(readFileSync(join(source, `${SCENE.module}${texts.length}.lex.tex`), 'utf8'));
-    const doc = parseParts(texts);
-    const app = resolve(target);
-    const asset = (label) => (existsSync(join(app, assetPath(label))) ? new Uint8Array(readFileSync(join(app, assetPath(label)))) : undefined);
-    writeFileSync(out, `${JSON.stringify(fromCanonical(doc, asset))}\n`);
+    const { doc, scene } = readModel(resolve(target));
+    writeFileSync(out, `${JSON.stringify(scene)}\n`);
     console.log(`generated ${doc.nodes.length} objects in ${ms()} from scene ${digestOf(doc)}`);
+    return 0;
+  }
+  if (verb === 'view' && target) {
+    // The page draws the scene generated from the model, so what is seen is what the model holds.
+    const app = resolve(target);
+    const { doc, scene } = readModel(app);
+    const view = join(app, 'app', 'view');
+    const meta = { name: flag(rest, '--name') ?? 'Three.js scene', label: digestOf(doc), objects: doc.nodes.length, entries: doc.entries.length, assets: doc.entries.filter((e) => e.tag === 9 || e.tag === 10).length, theorems: theoremNames(doc).length };
+    // The scene is a script, because a holospace inlines a page's files and fetches nothing. `<` is escaped so no
+    // string in the scene can end the script element it is inlined into.
+    const body = JSON.stringify({ meta, scene }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+    // A holospace does not open a page over 4 MiB ("the View is larger than 4194304 bytes"). Say so here, by name,
+    // before a build that holospace would then refuse. The viewer, the page and what the build adds take about 1 MB.
+    const pageFiles = ['index.html', 'page.css', 'viewer.js'].map((file) => fileURLToPath(new URL(`./viewer/${file}`, import.meta.url)));
+    const size = Buffer.byteLength(body) + pageFiles.reduce((n, file) => n + readFileSync(file).length, 0);
+    if (size > VIEW_BYTES) throw new Refusal('view.too-large', meta.label, `the page would be ${size} bytes, and a holospace opens at most 4194304; this scene has too much image or mesh data to be a holospace page`);
+    mkdirSync(view, { recursive: true });
+    rmSync(join(view, 'app.js'), { force: true });
+    for (const file of ['index.html', 'page.css', 'viewer.js']) copyFileSync(fileURLToPath(new URL(`./viewer/${file}`, import.meta.url)), join(view, file));
+    writeFileSync(join(view, 'scene.js'), `globalThis.__uothree = ${body};\n`);
+    console.log(`wrote the page for ${meta.objects} objects (${(body.length / 1024).toFixed(0)} KB of scene) in ${ms()}\nnext: npx prism-code build && npx prism-code run`);
     return 0;
   }
   if (verb === 'check' && target && against) {
@@ -171,7 +201,7 @@ async function main([verb, target, ...rest]) {
     console.log(`current: the model is the rules file's projection, byte for byte (${ms()})`);
     return 0;
   }
-  console.error('usage:\n  uothree project <scene.json | scene.mjs> --into <prism-app>\n  uothree generate <prism-app> --out <scene.json>\n  uothree check <scene.json | scene.mjs> --against <prism-app>\n  uothree project-rules <rules.js> --into <prism-app>\n  uothree generate-rules <prism-app> --out <rules.mjs>\n  uothree check-rules <rules.js> --against <prism-app>');
+  console.error('usage:\n  uothree project <scene.json | scene.mjs> --into <prism-app>\n  uothree generate <prism-app> --out <scene.json>\n  uothree check <scene.json | scene.mjs> --against <prism-app>\n  uothree view <prism-app> [--name <title>]\n  uothree project-rules <rules.js> --into <prism-app>\n  uothree generate-rules <prism-app> --out <rules.mjs>\n  uothree check-rules <rules.js> --against <prism-app>');
   return 64;
 }
 

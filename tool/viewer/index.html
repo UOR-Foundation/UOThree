@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>UOThree scene</title>
+  <!--
+    The page of a UOThree Prism app, written by `uothree view`. It draws the scene the app's LexLean model holds.
+    It does not use the Prism design system, so the design gate says nothing about it: its look is its own.
+    scene.js is the scene, generated from the model. viewer.js is tool/viewer/viewer.src.js bundled with three.
+    The build writes prism.js; the page asks the model through globalThis.prism.invoke.
+  -->
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="page.css">
+  <script type="module" src="prism.js"></script>
+  <script src="scene.js"></script>
+  <script type="module" src="viewer.js"></script>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+  <aside id="panel" aria-label="What the model says about this scene"></aside>
+</body>
+</html>
