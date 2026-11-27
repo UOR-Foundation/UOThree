@@ -93,6 +93,19 @@ while the model's bytes arrive, and checks every byte before it is drawn.
   WebAssembly. A page served by `prism-code run` does not
   (`script-src 'self'`), so there the page falls back to JavaScript and says
   so in its panel.
+- **Hashing in parallel.** Pieces are independent, so the page starts a pool
+  of workers from a `blob:` (one less than the cores, at most eight), each
+  with its own instance of the same checked WebAssembly. Each worker is held
+  to the single-thread answer before use; if workers cannot start, one thread
+  hashes. Pieces are checked as they arrive, in parallel, and the first
+  mismatch cancels the download.
+- **Holospace's policy, on this machine.** `tool/serve-local.mjs
+  --holospace-policy` serves each app's page under the View policy read from
+  the holospace shell release prism-code keeps (`tool/holospace-policy.mjs`),
+  its scripts and stylesheet inlined as holospace inlines a View. One change:
+  the local store's http address is added to connect-src, because a frame
+  reaches stores over https only. It is not the frame: the page is not
+  sandboxed and has no holospace store.
 - **Structure first.** The page builds the scene from the skeleton and the
   few assets it cannot be built without (animation tracks, interleaved
   buffers), and draws it. Vertex buffers and images stream after, smallest
@@ -112,29 +125,43 @@ BLAKE3 throughput, 64 MiB, best of three, on this machine:
 | WebAssembly with SIMD, whole | 1,408 MB/s | 1,413 MB/s |
 | WebAssembly with SIMD, per piece | 1,585 MB/s | 1,458 MB/s |
 
-Two example scenes, the store held to one shared 50 MB/s link
-(`tool/serve-local.mjs --rate 50`), the page served by `prism-code run` and
-so hashing in JavaScript:
+The worker pool in Chromium, 256 MiB, under holospace's policy
+(`tool/hash/bench.mjs`); every pool's table root equalled the plain label:
 
-| Example | Structure drawn | First mesh | All checked |
-| --- | --- | --- | --- |
-| webgl_loader_gltf, 92.1 MB | 58 ms | 112 ms | 4,268 ms |
-| webgl_materials_car, 44.6 MB | 1,104 ms | 1,123 ms | 1,775 ms |
+| Hasher | Throughput |
+| --- | --- |
+| JavaScript, per piece | 237 MB/s |
+| WebAssembly with SIMD, one thread | 1,667 MB/s |
+| 4 workers | 2,750 MB/s |
+| 8 workers | 4,580 MB/s |
+| 12 workers | 5,278 MB/s |
+| 16 workers | 4,507 MB/s |
 
-Before streaming, nothing could be drawn until every asset was fetched,
-checked and assembled; the helmet first drew at 4.2 s at the same rate. The
-car's structure waits for its animation and interleaved data, which must be
-whole before Three can build the scene. The Browser pane was hidden, so frame
-times are not reported. None of this was measured inside holospace.
+Four large three.js r187 examples, converted to Prism apps and built
+(every theorem proved, every vector passed), pages under holospace's policy,
+hashing by WebAssembly with 8 workers. Times from the page asking the model:
+
+| Example | Store | Structure | First mesh | All checked, local | All checked, 50 MB/s |
+| --- | --- | --- | --- | --- | --- |
+| webgl_animation_keyframes (Littlest Tokyo), 217 nodes | 45.0 MB | 120 ms | 253 ms | 818 ms | 2,246 ms |
+| webgl_loader_fbx (Samba dancing), 127 nodes | 21.3 MB | 155 ms | 220 ms | 262 ms | 639 ms |
+| webgl_loader_gltf (helmet, HDR environment) | 92.1 MB | 127 ms | 164 ms | 1,069 ms | 4,364 ms |
+| webgl_materials_car, 61 nodes | 44.6 MB | 134 ms | 164 ms | 551 ms | 1,816 ms |
+
+With JavaScript hashing the car's structure came at 1,104 ms; it now comes at
+108 to 134 ms. Hashing is no longer the limit: 92 MB takes about 20 ms at the
+pool's rate. The helmet at 50 MB/s finishes at 4.4 s, slower than its 1.8 s of
+transfer, so something other than hashing holds it, not yet found.
+
+Frame times could not be measured: the Browser pane draws any WebGL page at
+15 frames a second (a bare WebGL clear runs at 66.6 ms a frame there, a page
+without WebGL at 5.6 ms). None of this ran inside a holospace frame.
 
 ## Not done
 
 - **Holospace itself.** A holospace frame may fetch only over https, so the
   store must be on a public https host. Where that is, is the owner's
   decision. Nothing here has been opened inside holospace.
-- **Hashing in parallel.** Pieces are independent, so they could be hashed in
-  several workers at once. Holospace's frame allows workers from `blob:`. Not
-  built.
 - **Partial meshes.** A mesh appears whole. Drawing the part of a buffer that
   has already been checked is not built.
 - **Baked geometry** for the types Three cannot reload, and the `Line2`

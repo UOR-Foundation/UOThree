@@ -85,7 +85,8 @@ test('a changed byte in the second piece stops the download there, long before t
   const sent = { bytes: 0 };
   const source = labelSource({ stores: config.stores, fetch: streamingFetch(copy, sent), hasher: await openHasher() });
   await assert.rejects(source(`blake3:${largest}`, bytes.length), (e) => e instanceof LoaderRefusal && e.code === 'loader.not-the-label');
-  assert.ok(sent.bytes < 2 * PIECE + 2 * 65536, `${sent.bytes} of ${bytes.length} bytes were sent before the refusal`);
+  // The stream reads one part ahead of the check, so the refusal lands within a few 64 KiB parts of the bad piece.
+  assert.ok(sent.bytes < 2 * PIECE + 3 * 65536, `${sent.bytes} of ${bytes.length} bytes were sent before the refusal`);
 });
 
 test('a missing or wrong piece table is not trusted: the object is then checked whole, and still loads', async () => {

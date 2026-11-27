@@ -11,11 +11,14 @@
 import { createServer, request as forward } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { holospacePolicy } from './holospace-policy.mjs';
 
-const args = process.argv.slice(2);
+const given = process.argv.slice(2);
+const holospaceArg = given.includes('--holospace-policy');
+const args = given.filter((a) => a !== '--holospace-policy');
 const rateAt = args.indexOf('--rate');
 const rate = rateAt < 0 ? 0 : Number(args[rateAt + 1]) * 1048576;
-const [folder, ...pairs] = args.filter((_, i) => i !== rateAt && i !== rateAt + 1);
+const [folder, ...pairs] = args.filter((_, i) => rateAt < 0 || (i !== rateAt && i !== rateAt + 1));
 const root = resolve(folder);
 const PART = 262144;
 
@@ -36,10 +39,40 @@ function send(response, bytes) {
   next();
 }
 
+// With --holospace-policy, the page is served under holospace's own View policy (holospace-policy.mjs), with this
+// address added to connect-src and nothing else changed; its scripts and stylesheet are inlined into one document, as
+// holospace inlines a View, because that policy gives scripts no 'self'. WebAssembly and blob: workers may then run,
+// as in a holospace frame. It is not the frame itself: the page is not sandboxed and has no holospace store.
+const holospace = holospaceArg ? holospacePolicy() : null;
+const get = (port, path) => new Promise((done, fail) => forward({ host: '127.0.0.1', port, path }, (answer) => { const parts = []; answer.on('data', (p) => parts.push(p)); answer.on('end', () => done(Buffer.concat(parts).toString('utf8'))); }).on('error', fail).end());
+/** The app's page as one document: each script and stylesheet it names written into it. */
+async function page(app, port) {
+  let html = await get(app, '/');
+  const file = (name) => get(app, `/${name.replace(/^\.?\//, '')}`);
+  for (const tag of html.match(/<script\b[^>]*\bsrc="[^"]+"[^>]*><\/script>/g) ?? []) {
+    const code = (await file(/src="([^"]+)"/.exec(tag)[1])).replace(/<\/script/gi, '<\\/script');
+    const opening = `<script${/type="module"/.test(tag) ? ' type="module"' : ''}>`;
+    html = html.replace(tag, () => `${opening}${code}</script>`);
+  }
+  for (const tag of html.match(/<link\b[^>]*rel="stylesheet"[^>]*>/g) ?? []) {
+    const css = await file(/href="([^"]+)"/.exec(tag)[1]);
+    html = html.replace(tag, () => `<style>${css}</style>`);
+  }
+  return { html, policy: holospace.withStore(`http://127.0.0.1:${port}`) };
+}
+
 for (const pair of pairs) {
   const [port, app] = pair.split('=').map(Number);
-  createServer((request, response) => {
+  createServer(async (request, response) => {
     const path = new URL(request.url, 'http://127.0.0.1').pathname;
+    if (holospace && request.method === 'GET' && (path === '/' || path === '/index.html')) {
+      try {
+        const { html, policy } = await page(app, port);
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': policy, 'cache-control': 'no-store' });
+        response.end(html);
+      } catch { response.writeHead(502).end(); }
+      return;
+    }
     const hit = /^\/store\/([0-9a-f]{64}(?:\.pieces)?)$/.exec(path);
     if (hit) {
       const file = join(root, hit[1]);

@@ -10,7 +10,7 @@
 // An asset of more than one 1 MiB piece is checked as it arrives: its piece table (`<hex>.pieces`, pieces.mjs) is
 // checked against its label first, then each piece against the table the moment it is whole. Hashing overlaps
 // downloading, and a wrong piece stops the download at that piece.
-import { PIECE, labelOfTable, pieceMatches, pieceValueBytes, piecesOf } from './pieces.mjs';
+import { PIECE, labelOfTable, pieceValueBytes, piecesOf } from './pieces.mjs';
 
 const LABEL = /^blake3:[0-9a-f]{64}$/;
 const KEY = 'uothree:asset';
@@ -36,32 +36,40 @@ export function storeAddress(text) {
   return url.href.endsWith('/') ? url.href : `${url.href}/`;
 }
 
-/** The bytes of an answer, read as they arrive when the answer streams, each piece checked against `table`. */
+/**
+ * The bytes of an answer, read as they arrive when the answer streams, each piece checked against `table`. `piece`
+ * may answer at once or by a promise (a pool of workers, hasher.mjs): pieces are then checked side by side while
+ * the download goes on, and the first that is wrong stops it.
+ */
 async function checkedStream(answer, table, size, piece, onPiece) {
   const out = new Uint8Array(size);
   const count = piecesOf(size);
   let at = 0;
   let next = 0;
+  let failed = false;
+  const checks = [];
   const checkUpTo = (end) => {
     while (next < count && Math.min((next + 1) * PIECE, size) <= end) {
-      const from = next * PIECE;
+      const index = next;
+      const from = index * PIECE;
       const to = Math.min(from + PIECE, size);
-      if (!pieceMatches(table, next, out.subarray(from, to), piece)) return false;
+      checks.push(Promise.resolve(piece(out.subarray(from, to), index)).then((got) => {
+        for (let i = 0; i < 32; i++) if (table[index * 32 + i] !== got[i]) { failed = true; return; }
+        onPiece(to - from);
+      }));
       next += 1;
-      onPiece(to - from);
     }
-    return true;
   };
   if (answer.body?.getReader) {
     const reader = answer.body.getReader();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (at + value.length > size) { await reader.cancel().catch(() => {}); return null; }
+      if (failed || at + value.length > size) { await reader.cancel().catch(() => {}); await Promise.all(checks); return null; }
       out.set(value, at);
       at += value.length;
       // A piece whole but last is checked when the length is known to be the stated one.
-      if (!checkUpTo(Math.min(at, size - 1))) { await reader.cancel().catch(() => {}); return null; }
+      checkUpTo(Math.min(at, size - 1));
     }
   } else {
     const whole = new Uint8Array(await answer.arrayBuffer());
@@ -69,7 +77,10 @@ async function checkedStream(answer, table, size, piece, onPiece) {
     out.set(whole);
     at = size;
   }
-  return at === size && checkUpTo(size) && next === count ? out : null;
+  if (at !== size) { await Promise.all(checks); return null; }
+  checkUpTo(size);
+  await Promise.all(checks);
+  return !failed && next === count ? out : null;
 }
 
 /**

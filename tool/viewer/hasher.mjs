@@ -50,5 +50,56 @@ export async function openHasher() {
   const full = probe.subarray(PIECE, 2 * PIECE);
   const tail = probe.subarray(2 * PIECE);
   if (kappa(probe) !== kappaJs(probe) || !same(piece(full, 1), pieceValueBytes(full, 1)) || !same(piece(tail, 2), pieceValueBytes(tail, 2))) return javascript('the module did not give the known answer');
-  return Object.freeze({ engine: 'wasm', why: 'BLAKE3 crate 1.8.8, wasm32 SIMD', kappa, piece });
+  return Object.freeze({ engine: 'wasm', why: 'BLAKE3 crate 1.8.8, wasm32 SIMD', kappa, piece, bytes: fromBase64(BASE64) });
+}
+
+// The code each worker runs: the same module, given its bytes by the page, answering one piece per message.
+const WORKER = `let m = null;
+onmessage = async (event) => {
+  const d = event.data;
+  if (d.module) { m = (await WebAssembly.instantiate(d.module, {})).instance.exports; postMessage({ ready: true }); return; }
+  new Uint8Array(m.memory.buffer, m.window(), d.bytes.byteLength).set(new Uint8Array(d.bytes));
+  m.piece(d.bytes.byteLength, BigInt(d.index));
+  postMessage({ id: d.id, value: new Uint8Array(m.memory.buffer, m.answer(), 32).slice() });
+};`;
+
+/**
+ * A pool of workers, each running the module, so independent pieces are hashed at once on several cores. Resolves
+ * the single-thread hasher with `piece` answering by the pool (a promise), and `threads`; or the hasher unchanged
+ * where workers cannot start (a page whose policy forbids them) or where the module could not be used at all.
+ * Each worker's answers are held to the single-thread module's on a known piece before the pool is used.
+ */
+export async function openPool(size = Math.max(1, Math.min(8, (globalThis.navigator?.hardwareConcurrency ?? 4) - 1))) {
+  const one = await openHasher();
+  if (one.engine !== 'wasm' || typeof Worker !== 'function' || typeof Blob !== 'function') return one;
+  let workers;
+  try {
+    const url = URL.createObjectURL(new Blob([WORKER], { type: 'text/javascript' }));
+    workers = Array.from({ length: size }, () => new Worker(url));
+    await Promise.all(workers.map((w) => new Promise((ok, no) => {
+      w.onmessage = (event) => (event.data.ready ? ok() : no(new Error('the worker did not start')));
+      w.onerror = (event) => no(new Error(event.message || 'the worker did not start'));
+      w.postMessage({ module: one.bytes });
+    })));
+  } catch (error) {
+    for (const w of workers ?? []) w.terminate();
+    return Object.freeze({ ...one, why: `${one.why}; one thread (workers cannot start here: ${String(error?.message ?? error).slice(0, 60)})` });
+  }
+  const waiting = new Map();
+  let next = 0;
+  for (const w of workers) w.onmessage = (event) => { const done = waiting.get(event.data.id); waiting.delete(event.data.id); done?.(event.data.value); };
+  const piece = (bytes, index) => new Promise((done) => {
+    const id = next++;
+    waiting.set(id, done);
+    const copy = bytes.slice();
+    workers[id % workers.length].postMessage({ id, bytes: copy.buffer, index }, [copy.buffer]);
+  });
+  const probe = new Uint8Array(PIECE + 777);
+  for (let i = 0; i < probe.length; i++) probe[i] = (i * 151 + 7) & 255;
+  const answers = await Promise.all(workers.map((_, w) => piece(probe.subarray(0, PIECE), w)));
+  if (answers.some((got, w) => !same(got, one.piece(probe.subarray(0, PIECE), w)))) {
+    for (const w of workers) w.terminate();
+    return Object.freeze({ ...one, why: `${one.why}; one thread (a worker did not give the known answer)` });
+  }
+  return Object.freeze({ ...one, piece, threads: size, why: `${one.why}, ${size} workers`, close: () => { for (const w of workers) w.terminate(); } });
 }

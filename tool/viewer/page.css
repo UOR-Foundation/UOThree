@@ -1,7 +1,14 @@
 html, body { margin: 0; height: 100%; background: #0e1116; overflow: hidden; }
 #stage { display: block; width: 100vw; height: 100vh; }
+#details {
+  position: fixed; left: 12px; top: 12px; width: 26px; height: 26px; padding: 0; cursor: pointer;
+  font: italic 600 14px/1 Georgia, serif; color: #dfe6ee; background: rgba(14, 17, 22, 0.55);
+  border: 1px solid #2a3340; border-radius: 50%; opacity: 0.6;
+}
+#details:hover, #details:focus-visible, #details[aria-expanded="true"] { opacity: 1; }
+#panel[hidden] { display: none; }
 #panel {
-  position: fixed; left: 12px; top: 12px; max-width: 420px; padding: 10px 14px;
+  position: fixed; left: 12px; top: 46px; max-width: 420px; padding: 10px 14px;
   font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color: #dfe6ee; background: rgba(14, 17, 22, 0.78); border: 1px solid #2a3340; border-radius: 6px;
 }

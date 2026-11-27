@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { openHasher } from './hasher.mjs';
+import { openPool } from './hasher.mjs';
 import { LoaderRefusal, decodeNumbers, labelSource, streamScene } from './loader.mjs';
 
 const started = performance.now();
@@ -24,7 +24,11 @@ for (let waited = 0; !globalThis.__uothree && waited < 10000; waited += 50) awai
 const { meta, scene: label, stores } = globalThis.__uothree;
 const canvas = document.getElementById('stage');
 const panel = document.getElementById('panel');
-const line = (text, kind = '') => { const p = document.createElement('p'); p.textContent = text; if (kind) p.className = kind; panel.append(p); return p; };
+// The panel is hidden behind the details button. A refusal or an error opens it: those are never hidden.
+const details = document.getElementById('details');
+const showPanel = (open) => { panel.hidden = !open; details?.setAttribute('aria-expanded', String(open)); };
+details?.addEventListener('click', () => showPanel(panel.hidden));
+const line = (text, kind = '') => { const p = document.createElement('p'); p.textContent = text; if (kind) p.className = kind; if (kind === 'warn') showPanel(true); panel.append(p); return p; };
 
 // The error channel: whatever goes wrong is written where it can be read, in the panel, with its kind.
 addEventListener('error', (event) => line(`error: ${event.message}`, 'warn'));
@@ -38,7 +42,7 @@ const status = line(`fetching the scene ${label.slice(0, 23)}… by label`);
 const progress = line('');
 
 // The hasher opens while the model is asked: WebAssembly where the page's policy allows it, JavaScript otherwise.
-const hashing = openHasher();
+const hashing = openPool();
 for (let waited = 0; !globalThis.prism && waited < 5000; waited += 50) await new Promise((done) => setTimeout(done, 50));
 if (!globalThis.prism) throw new LoaderRefusal('loader.model', label, 'the model could not be asked: prism.js did not load');
 const asked = await globalThis.prism.invoke('scene');
@@ -49,7 +53,7 @@ if (asked !== label) {
   throw new LoaderRefusal('loader.label-mismatch', label, 'the page does not name the model\'s scene');
 }
 const hasher = await hashing;
-line(`BLAKE3 by ${hasher.engine === 'wasm' ? 'WebAssembly with SIMD' : `JavaScript (${hasher.why})`}`);
+line(`BLAKE3 by ${hasher.engine === 'wasm' ? `WebAssembly with SIMD${hasher.threads ? `, ${hasher.threads} workers` : ', one thread'}` : `JavaScript (${hasher.why})`}`);
 
 // Bytes are kept in the app's own store when there is one (a holospace frame), and fetched otherwise.
 let fetchedBytes = 0;
