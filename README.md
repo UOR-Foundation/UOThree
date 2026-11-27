@@ -69,12 +69,20 @@ The translator reads its type table out of that same model
 | Translator | Rust, trusted, cross-tested | JavaScript, trusted, cross-tested |
 | Reverse direction | Function export only | Whole scene and whole rules file, exact |
 | Facets | Architecture, design, features, behaviour, security, quality, release | Scene and behaviour only |
-| Translator in LexLean | Partly: 167 functions certified | Not yet: only the float model and the routing table |
+| Translator in LexLean | Partly: 167 functions certified | A start: the float model (32 functions) and the scene's number checks (4) are one source, run by the tool and lifted into the model |
+| Routes | Rust facts | Object, material and geometry types, and the reasons a rule is carried |
 
-Three things UORust has that UOThree does not: the other facets, a
-self-model of the translator, and routes for more than object types.
-Matching a type name to its kind is tested by replayed vectors, not proved:
-Prism's in-process prover does not cover comparing bytes yet.
+Two things UORust has that UOThree does not: the other five facets, and a
+self-model of the whole translator. Matching a name to its route is tested
+by replayed vectors, not proved: Prism's in-process prover does not cover
+comparing bytes yet.
+
+## On real Three.js
+
+[docs/CORPUS.md](docs/CORPUS.md) has the measurements on Three.js r187's own
+examples. In short: 28 of 28 scenes taken from the example pages translate
+exactly, and of 2,848 functions in the 620 examples, 3 lift. The examples
+build and draw scenes; they hold almost no rules.
 
 ## Where things are
 
@@ -90,8 +98,9 @@ Prism's in-process prover does not cover comparing bytes yet.
 ## Checks
 
 ```sh
-cd tool && npm test          # 36 tests
-npx prism-code verify        # 31 theorems, Lean's kernel; 5 vectors replayed
+cd tool && npm test          # 42 tests
+npx prism-code verify        # 31 theorems, Lean's kernel; 9 vectors replayed
+node tool/defects.mjs        # 9 planted defects, each caught
 ```
 
 ## License

@@ -412,8 +412,17 @@ export const ruleTheoremNames = (rules, module = 'Rules') => rules.asserts.map((
 export const needsFloat = usesFloat;
 
 /** Rules as one LexLean module: a definition per function, then `between`, then a theorem per assertion. */
+const definitionText = (fn) => `definition{\n  name: ${fn.name},\n  parameters: [${fn.params.map((p) => `${p.name} : ${LEX_TYPE[p.type]}`).join(', ')}],\n  result: ${LEX_TYPE[fn.result]},\n  body: ${lexTerm(fn.body)}${fn.recursive ? `,\n  recursive_argument: ${fn.recursive}` : ''}\n}\n`;
+
+/** The LexLean definitions of a lifted source, as text: one definition per function, a blank line between. */
+export const definitionsOf = (source, file) => {
+  const lifted = liftSource(source, file);
+  if (lifted.carried.length) throw new Refusal('core.carried', lifted.carried[0].key, `this source must lift whole: ${lifted.carried[0].reason}, ${lifted.carried[0].detail}`);
+  return lifted.functions.map(definitionText).join('\n');
+};
+
 export function emitRules(rules, module = 'Rules', between = '') {
-  const parts = rules.functions.map((fn) => `definition{\n  name: ${fn.name},\n  parameters: [${fn.params.map((p) => `${p.name} : ${LEX_TYPE[p.type]}`).join(', ')}],\n  result: ${LEX_TYPE[fn.result]},\n  body: ${lexTerm(fn.body)}${fn.recursive ? `,\n  recursive_argument: ${fn.recursive}` : ''}\n}\n`);
+  const parts = rules.functions.map(definitionText);
   if (between) parts.push(between);
   rules.asserts.forEach((body, i) => parts.push(`theorem{\n  name: assert_${i},\n  parameters: [],\n  statement: (${lexTerm(body)} = true),\n  proof: decide{},\n  axioms: []\n}\n`));
   return `${header(module, usesFloat(rules))}${parts.join('\n')}${FOOTER}`;

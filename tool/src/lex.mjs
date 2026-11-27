@@ -2,7 +2,9 @@
 //
 // emit writes the module; parse reads it back and refuses any text that is not exactly what emit writes for the
 // document it read. So a scene has one LexLean text, and a LexLean text has one scene.
+import { readFileSync } from 'node:fs';
 import { FORMAT, KINDS, Refusal, validate } from './canon.mjs';
+import { definitionsOf } from './rules.mjs';
 
 /** Rows per list. A LexLean list of n elements nests n levels, and the project's limit is 1024. */
 export const CHUNK = 256;
@@ -41,42 +43,16 @@ structure{
 }
 `;
 
-const CHECKS = `definition{
-  name: finite,
-  parameters: [bits : Nat],
-  result: Bool,
-  body: (not ((prim remainder (prim quotient bits 4503599627370496 0 : Nat) 2048 0 : Nat) =? 2047))
-}
+// The checks on numbers are core/checks.js, lifted by this tool: the functions validate() runs are these definitions.
+const SHARED = definitionsOf(readFileSync(new URL('../core/checks.js', import.meta.url), 'utf8'), 'checks.js');
 
-definition{
-  name: notNan,
-  parameters: [bits : Nat],
-  result: Bool,
-  body: ((finite bits) || ((prim remainder bits 4503599627370496 0 : Nat) =? 0))
-}
-
-definition{
-  name: doublesFinite,
-  parameters: [fuel : Nat, packed : Nat],
-  result: Bool,
-  body: (match fuel | Nat.zero => true | Nat.succ rest => ((finite (prim remainder packed 18446744073709551616 0 : Nat)) && (doublesFinite rest (prim quotient packed 18446744073709551616 0 : Nat)))),
-  recursive_argument: fuel
-}
-
-definition{
-  name: matrixOk,
-  parameters: [matrix : Nat],
-  result: Bool,
-  body: ((matrix =? 0) || ((179769313486231590772930519078902473361797697894230657273430081157732675805500963132708477322407536021120113879871393357658789768814416622492847430639474124377767893424865485276302219601246094119453082952085005768838150682342462881473913110540827237163350510684586298239947245938479716304835356329624224137216 <=? matrix) && ((matrix <? 359538626972463181545861038157804946723595395788461314546860162315465351611001926265416954644815072042240227759742786715317579537628833244985694861278948248755535786849730970552604439202492188238906165904170011537676301364684925762947826221081654474326701021369172596479894491876959432609670712659248448274432) && (doublesFinite 16 matrix))))
-}
-
+const CHECKS = `${SHARED}
 definition{
   name: nodeOk,
   parameters: [node : Node, index : Nat],
   result: Bool,
   body: ${all([
     '((project node parent) <=? index)',
-    '(1 <=? (project node kind))',
     `((project node kind) <=? ${KINDS.length})`,
     '((project node geometry) <=? (geometryCount))',
     '((project node material) <=? (materialCount))',
@@ -117,8 +93,8 @@ definition{
   result: Bool,
   body: ${all([
     '(kidsBefore (project entry kids) index)',
-    '((project entry tag) <=? 9)',
-    '((not ((project entry tag) =? 9)) || (((prim length (project entry text) : Nat) =? 32) && (1 <=? (project entry num))))',
+    '((project entry tag) <=? 10)',
+    '((not (((project entry tag) =? 9) || ((project entry tag) =? 10))) || (((prim length (project entry text) : Nat) =? 32) && (1 <=? (project entry num))))',
     '(notNan (project entry num))',
     '((not ((project entry tag) =? 8)) || ((1 <=? (project entry num)) && ((project entry num) <=? (uidCount))))',
   ])}

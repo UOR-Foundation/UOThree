@@ -86,14 +86,14 @@ definition{
   name: matrixOk,
   parameters: [matrix : Nat],
   result: Bool,
-  body: ((matrix =? 0) || ((179769313486231590772930519078902473361797697894230657273430081157732675805500963132708477322407536021120113879871393357658789768814416622492847430639474124377767893424865485276302219601246094119453082952085005768838150682342462881473913110540827237163350510684586298239947245938479716304835356329624224137216 <=? matrix) && ((matrix <? 359538626972463181545861038157804946723595395788461314546860162315465351611001926265416954644815072042240227759742786715317579537628833244985694861278948248755535786849730970552604439202492188238906165904170011537676301364684925762947826221081654474326701021369172596479894491876959432609670712659248448274432) && (doublesFinite 16 matrix))))
+  body: ((matrix =? 0) || (((179769313486231590772930519078902473361797697894230657273430081157732675805500963132708477322407536021120113879871393357658789768814416622492847430639474124377767893424865485276302219601246094119453082952085005768838150682342462881473913110540827237163350510684586298239947245938479716304835356329624224137216 <=? matrix) && (matrix <? 359538626972463181545861038157804946723595395788461314546860162315465351611001926265416954644815072042240227759742786715317579537628833244985694861278948248755535786849730970552604439202492188238906165904170011537676301364684925762947826221081654474326701021369172596479894491876959432609670712659248448274432)) && (doublesFinite 16 matrix)))
 }
 
 definition{
   name: nodeOk,
   parameters: [node : Node, index : Nat],
   result: Bool,
-  body: (((project node parent) <=? index) && ((1 <=? (project node kind)) && (((project node kind) <=? 24) && (((project node geometry) <=? (geometryCount)) && (((project node material) <=? (materialCount)) && (((project node uid) =? (index + 1)) && ((1 <=? (project node extra)) && (((project node extra) <=? (entryCount)) && (matrixOk (project node matrix))))))))))
+  body: (((project node parent) <=? index) && (((project node kind) <=? 24) && (((project node geometry) <=? (geometryCount)) && (((project node material) <=? (materialCount)) && (((project node uid) =? (index + 1)) && ((1 <=? (project node extra)) && (((project node extra) <=? (entryCount)) && (matrixOk (project node matrix)))))))))
 }
 
 definition{
@@ -124,7 +124,7 @@ definition{
   name: entryOk,
   parameters: [entry : Entry, index : Nat],
   result: Bool,
-  body: ((kidsBefore (project entry kids) index) && (((project entry tag) <=? 9) && (((not ((project entry tag) =? 9)) || (((prim length (project entry text) : Nat) =? 32) && (1 <=? (project entry num)))) && ((notNan (project entry num)) && ((not ((project entry tag) =? 8)) || ((1 <=? (project entry num)) && ((project entry num) <=? (uidCount))))))))
+  body: ((kidsBefore (project entry kids) index) && (((project entry tag) <=? 10) && (((not (((project entry tag) =? 9) || ((project entry tag) =? 10))) || (((prim length (project entry text) : Nat) =? 32) && (1 <=? (project entry num)))) && ((notNan (project entry num)) && ((not ((project entry tag) =? 8)) || ((1 <=? (project entry num)) && ((project entry num) <=? (uidCount))))))))
 }
 
 definition{

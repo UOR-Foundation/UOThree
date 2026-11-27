@@ -50,7 +50,7 @@ test('numbers are exact: negative zero, the smallest subnormal and the largest d
 
 test('what has no canonical form is refused by name, never guessed', () => {
   const json = () => scenes.lightsAndCameras().toJSON();
-  refused(() => { const j = json(); j.object.children[0].type = 'MyCustomObject'; toCanonical(j); }, 'three.unknown-type');
+  refused(() => { const j = json(); j.object.children[0].type = 7; toCanonical(j); }, 'three.unknown-type');
   refused(() => { const j = json(); j.object.children[1].matrix[3] = NaN; toCanonical(j); }, 'three.non-finite');
   refused(() => { const j = json(); j.object.userData = { bad: NaN }; toCanonical(j); }, 'three.nan');
   refused(() => { const j = json(); j.object.userData = { bad: [1, NaN] }; toCanonical(j); }, 'three.nan');
@@ -85,4 +85,27 @@ test('large number arrays are assets: named in the model by BLAKE3 label, kept o
   altered[0] ^= 1;
   refused(() => fromCanonical(parse(lex), new Map(assets).set(label, altered)), 'asset.label-mismatch');
   assert.ok(fromCanonical(parse(lex), (name) => assets.get(name)).geometries.length > 0);
+});
+
+test('a type the table does not list (a helper, an app class) keeps its name and comes back as it was', () => {
+  const json = scenes.lightsAndCameras().toJSON();
+  json.object.children[0].type = 'HemisphereLightHelper';
+  const doc = toCanonical(json);
+  assert.equal(doc.nodes[1].kind, 0);
+  const back = fromCanonical(parse(emit(doc)));
+  assert.equal(back.object.children[0].type, 'HemisphereLightHelper');
+  assert.equal(text(toCanonical(back)), text(doc));
+});
+
+test('a long string (an embedded image) is an asset, and a short one stays in the model', () => {
+  const scene = scenes.empty();
+  const image = `data:image/png;base64,${'A'.repeat(5000)}`;
+  scene.userData = { image, note: 'short' };
+  const assets = new Map();
+  const doc = toCanonical(scene.toJSON(), assets);
+  assert.equal(assets.size, 1);
+  const lex = emit(doc);
+  assert.ok(!lex.includes('41'.repeat(100)) && lex.includes(Buffer.from('short').toString('hex')));
+  assert.equal(fromCanonical(parse(lex), assets).object.userData.image, image);
+  refused(() => fromCanonical(parse(lex)), 'asset.missing');
 });

@@ -6,17 +6,21 @@
 // rounded. Three's random uuids are replaced by ordinals, so the same scene always gives the same bytes.
 import { kappa } from 'prism-code';
 
-export const FORMAT = 'uothree/scene/2';
+export const FORMAT = 'uothree/scene/3';
 
+import { finite, notNan } from '../core/checks.js';
 import { KINDS } from './kinds.mjs';
 
 /** The object types a scene knows, as the app's model lists them. kind = index + 1. */
 export { KINDS };
 
-export const TAG = { null: 0, false: 1, true: 2, number: 3, string: 4, array: 5, object: 6, numbers: 7, ref: 8, asset: 9 };
+export const TAG = { null: 0, false: 1, true: 2, number: 3, string: 4, array: 5, object: 6, numbers: 7, ref: 8, asset: 9, text: 10 };
 
 /** An array of more numbers than this is an asset: its bytes are kept outside the model, named by their BLAKE3 label. */
 export const INLINE_NUMBERS = 32;
+
+/** A string of more UTF-8 bytes than this (an embedded image) is an asset too. */
+export const INLINE_TEXT = 256;
 const LIBRARIES = ['geometries', 'materials', 'textures', 'images', 'shapes', 'skeletons', 'animations', 'nodes'];
 const NODE_TYPED = new Set(['type', 'uuid', 'matrix', 'children']);
 const ROOT = '$';
@@ -101,7 +105,12 @@ export function toCanonical(json, assets = new Map()) {
     }
     if (typeof v === 'string') {
       if (!v.isWellFormed()) throw new Refusal('three.text', path, 'a string with a lone surrogate has no exact UTF-8 form');
-      return ordinal.has(v) ? intern(TAG.ref, BigInt(ordinal.get(v)), NONE, []) : intern(TAG.string, 0n, enc.encode(v), []);
+      if (ordinal.has(v)) return intern(TAG.ref, BigInt(ordinal.get(v)), NONE, []);
+      const bytes = enc.encode(v);
+      if (bytes.length <= INLINE_TEXT) return intern(TAG.string, 0n, bytes, []);
+      const label = kappa(bytes);
+      assets.set(label, bytes);
+      return intern(TAG.text, BigInt(bytes.length), Uint8Array.from(Buffer.from(label.slice(7), 'hex')), []);
     }
     if (Array.isArray(v)) {
       if (v.length > 0 && v.every((x) => typeof x === 'number')) {
@@ -132,8 +141,10 @@ export function toCanonical(json, assets = new Map()) {
 
   const nodes = [];
   const walk = (o, parent, path) => {
+    // A type ObjectLoader does not list (a helper, an app's own class) has kind 0 and keeps its name. ObjectLoader
+    // loads it as a plain Object3D, from this JSON as from the original; nothing is guessed about it.
+    if (typeof o.type !== 'string' || o.type === '') throw new Refusal('three.unknown-type', `${path}.type`, 'an object needs a type name');
     const kind = KINDS.indexOf(o.type) + 1;
-    if (kind === 0) throw new Refusal('three.unknown-type', `${path}.type`, `${JSON.stringify(o.type)} is not a type ObjectLoader reads; it would load as a plain Object3D`);
     let matrix = [];
     if (o.matrix !== undefined) {
       if (!Array.isArray(o.matrix) || o.matrix.length !== 16 || !o.matrix.every((x) => typeof x === 'number')) throw new Refusal('three.matrix', `${path}.matrix`, 'a matrix is 16 numbers');
@@ -142,6 +153,7 @@ export function toCanonical(json, assets = new Map()) {
     }
     const extra = {};
     for (const k of sortedKeys(o)) if (!NODE_TYPED.has(k)) extra[k] = o[k];
+    if (kind === 0) extra.type = o.type;
     // A light's target that is not in the scene is written as the uuid of an object the JSON does not hold
     // (Light.toJSON). It names nothing here, so it gets an ordinal of its own and stays a reference.
     if (typeof extra.target === 'string' && !ordinal.has(extra.target)) register(extra.target, `${path}.target`);
@@ -167,30 +179,29 @@ export function toCanonical(json, assets = new Map()) {
 /** The conditions the model's theorems state, checked here too so nothing is generated from a document that breaks them. */
 export function validate(doc) {
   const bad = (path, detail) => { throw new Refusal('lex.ill-formed', path, detail); };
-  const exponent = (bits) => (bits >> 52n) & 0x7ffn;
   if (doc.nodes.length < 1 || doc.nodes.length > doc.uidCount) bad(ROOT, 'a scene has at least one node and an ordinal for each');
   if (doc.libsRoot < 1 || doc.libsRoot > doc.entries.length) bad('libsRoot', 'out of range');
   doc.nodes.forEach((n, i) => {
     if (n.parent > i) bad(`nodes[${i}].parent`, 'a parent comes before its child');
-    if (n.kind < 1 || n.kind > KINDS.length) bad(`nodes[${i}].kind`, 'not a known kind');
+    if (n.kind > KINDS.length) bad(`nodes[${i}].kind`, 'not a known kind');
     if (n.geometry > doc.geometryCount || n.material > doc.materialCount) bad(`nodes[${i}]`, 'a geometry or material index is out of range');
     if (n.uid !== i + 1) bad(`nodes[${i}].uid`, 'the ordinal of a node is its position');
     if (n.extra < 1 || n.extra > doc.entries.length) bad(`nodes[${i}].extra`, 'out of range');
-    if ((n.matrix.length !== 16 && n.matrix.length !== 0) || n.matrix.some((b) => exponent(b) === 0x7ffn)) bad(`nodes[${i}].matrix`, 'a matrix is 16 finite numbers, or absent');
+    if ((n.matrix.length !== 16 && n.matrix.length !== 0) || n.matrix.some((b) => !finite(b))) bad(`nodes[${i}].matrix`, 'a matrix is 16 finite numbers, or absent');
   });
   const rows = new Set();
   const used = new Set([doc.libsRoot, ...doc.nodes.map((n) => n.extra)]);
   doc.entries.forEach((e, i) => {
     if (e.kids.some((k) => k < 1 || k > i)) bad(`entries[${i}].kids`, 'an entry names only entries before it');
-    if (e.tag > 9) bad(`entries[${i}].tag`, 'not one of the ten tags');
-    if (e.tag === TAG.asset && (e.text.length !== 32 || e.num < 1n)) bad(`entries[${i}]`, 'an asset is a 32-byte label and a count');
+    if (e.tag > 10) bad(`entries[${i}].tag`, 'not one of the eleven tags');
+    if ((e.tag === TAG.asset || e.tag === TAG.text) && (e.text.length !== 32 || e.num < 1n)) bad(`entries[${i}]`, 'an asset is a 32-byte label and a count');
     if (e.tag !== TAG.array && e.tag !== TAG.object && e.kids.length) bad(`entries[${i}].kids`, 'only an array or an object has parts');
     if (e.tag === TAG.object && (e.kids.length % 2 !== 0 || e.kids.some((k, at) => at % 2 === 0 && doc.entries[k - 1].tag !== TAG.string))) bad(`entries[${i}].kids`, 'an object is keys and values in turn, and a key is a string');
     const row = `${e.tag}|${e.num}|${hex(e.text)}|${e.kids.join(',')}`;
     if (rows.has(row)) bad(`entries[${i}]`, 'the same content is written twice');
     rows.add(row);
     e.kids.forEach((k) => used.add(k));
-    if (exponent(e.num) === 0x7ffn && (e.num & 0xfffffffffffffn) !== 0n) bad(`entries[${i}].num`, 'NaN');
+    if (!notNan(e.num)) bad(`entries[${i}].num`, 'NaN');
     if (e.tag === TAG.ref && (e.num < 1n || e.num > BigInt(doc.uidCount))) bad(`entries[${i}].num`, 'a reference to no ordinal');
     if (e.tag === TAG.numbers && e.text.length % 8 !== 0) bad(`entries[${i}].text`, 'packed numbers are eight bytes each');
   });
@@ -227,6 +238,14 @@ export function fromCanonical(doc, assets = new Map()) {
   validate(doc);
   const seed = digestOf(doc);
   const uuid = (n) => uuidFor(seed, Number(n));
+  const assetBytes = (e, unit) => {
+    const label = `blake3:${hex(e.text)}`;
+    const bytes = typeof assets === 'function' ? assets(label) : assets.get(label);
+    if (!bytes) throw new Refusal('asset.missing', label, 'the scene names an asset that was not given');
+    if (kappa(bytes) !== label) throw new Refusal('asset.label-mismatch', label, 'the bytes given are not the bytes this label names');
+    if (BigInt(bytes.length) !== e.num * unit) throw new Refusal('asset.size', label, 'the asset is not the size the scene states');
+    return bytes;
+  };
   const decode = (i) => {
     const e = doc.entries[i];
     switch (e.tag) {
@@ -240,12 +259,9 @@ export function fromCanonical(doc, assets = new Map()) {
         const dv = new DataView(e.text.buffer, e.text.byteOffset, e.text.byteLength);
         return Array.from({ length: e.text.length / 8 }, (_, k) => dv.getFloat64(k * 8));
       }
+      case TAG.text: return dec.decode(assetBytes(e, 1n));
       case TAG.asset: {
-        const label = `blake3:${hex(e.text)}`;
-        const bytes = typeof assets === 'function' ? assets(label) : assets.get(label);
-        if (!bytes) throw new Refusal('asset.missing', label, 'the scene names an asset that was not given');
-        if (kappa(bytes) !== label) throw new Refusal('asset.label-mismatch', label, 'the bytes given are not the bytes this label names');
-        if (BigInt(bytes.length) !== e.num * 8n) throw new Refusal('asset.size', label, 'the asset does not hold the count of numbers the scene states');
+        const bytes = assetBytes(e, 8n);
         const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         return Array.from({ length: bytes.length / 8 }, (_, k) => dv.getFloat64(k * 8));
       }
@@ -255,7 +271,9 @@ export function fromCanonical(doc, assets = new Map()) {
   };
   const json = decode(doc.libsRoot - 1);
   const objects = doc.nodes.map((n) => {
-    const o = { uuid: uuid(n.uid), type: KINDS[n.kind - 1], ...decode(n.extra - 1) };
+    const extra = decode(n.extra - 1);
+    if (n.kind === 0 && (typeof extra.type !== 'string' || KINDS.includes(extra.type))) throw new Refusal('lex.ill-formed', `nodes[${n.uid - 1}]`, 'a node of kind 0 keeps the name of a type the table does not list');
+    const o = { uuid: uuid(n.uid), ...extra, type: n.kind === 0 ? extra.type : KINDS[n.kind - 1] };
     if (n.matrix.length) o.matrix = n.matrix.map(numberOf);
     if (n.geometry) o.geometry = json.geometries[n.geometry - 1].uuid;
     if (n.material) o.material = json.materials[n.material - 1].uuid;

@@ -9,6 +9,8 @@ Feature: app
     When prism-code check has Lean's kernel prove App.routes_known
     Then kinds 1, 13 and 24 are routed and kind 25 is not
     And prism-code build replays the request Mesh, answered kind 13
+    And MeshStandardMaterial is answered material 12, BoxGeometry geometry 3, and mutation reason 3
+    And ShaderMaterial is answered carried shader, because a shader is carried, not lifted
 
   @UT-02 @build @rejects
   Scenario: The app refuses a type ObjectLoader does not read

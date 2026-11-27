@@ -98,7 +98,7 @@ function rulesProjection(source, file, appDir) {
   return { lifted, files };
 }
 
-const assetPath = (label) => `app/view/assets/${label.slice(7)}.f64`;
+const assetPath = (label) => `app/view/assets/${label.slice(7)}.bin`;
 const flag = (args, name) => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1]; };
 const write = (appDir, files) => { for (const [path, text] of files) { mkdirSync(dirname(join(appDir, path)), { recursive: true }); writeFileSync(join(appDir, path), text); } };
 const same = (had, want) => (typeof want === 'string' ? had.toString('utf8') === want : Buffer.compare(had, Buffer.from(want)) === 0);
