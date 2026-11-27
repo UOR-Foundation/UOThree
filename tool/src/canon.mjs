@@ -6,7 +6,7 @@
 // rounded. Three's random uuids are replaced by ordinals, so the same scene always gives the same bytes.
 import { kappa } from 'prism-code';
 
-export const FORMAT = 'uothree/scene/3';
+export const FORMAT = 'uothree/scene/4';
 
 import { finite, notNan } from '../core/checks.js';
 import { KINDS } from './kinds.mjs';
@@ -68,12 +68,18 @@ export function toCanonical(json, assets = new Map()) {
       walkObjects(c, `${path}.children[${i}]`, visit);
     });
   };
+  // BufferGeometry.toJSON keys `arrayBuffers` and `interleavedBuffers` by uuids it makes at random, and names a buffer
+  // by that uuid elsewhere. A key of either is a uuid the scene names, so it gets an ordinal like any other.
+  const KEYED_BY_UUID = /\.(arrayBuffers|interleavedBuffers)$/;
   const findUuids = (v, path) => {
     if (Array.isArray(v)) v.forEach((x, i) => findUuids(x, `${path}[${i}]`));
     else if (isPlain(v)) {
       for (const k of sortedKeys(v)) {
         if (k === 'uuid') register(v[k], `${path}.uuid`);
-        else findUuids(v[k], `${path}.${k}`);
+        else {
+          if (KEYED_BY_UUID.test(path)) register(k, `${path}.${k}`);
+          findUuids(v[k], `${path}.${k}`);
+        }
       }
     }
   };
@@ -131,7 +137,9 @@ export function toCanonical(json, assets = new Map()) {
       }));
     }
     // An object is its keys and values in turn. A key is a string entry, so a key used everywhere is written once.
-    if (isPlain(v)) return intern(TAG.object, 0n, NONE, sortedKeys(v).flatMap((k) => [intern(TAG.string, 0n, enc.encode(k), []), encode(v[k], `${path}.${k}`)]));
+    // A key that is a uuid the scene names (interleavedBuffers is keyed by its buffers' uuids) is a reference too, so it
+    // is renamed with every other place that names the same object, and still finds it after generation.
+    if (isPlain(v)) return intern(TAG.object, 0n, NONE, sortedKeys(v).flatMap((k) => [ordinal.has(k) ? intern(TAG.ref, BigInt(ordinal.get(k)), NONE, []) : intern(TAG.string, 0n, enc.encode(k), []), encode(v[k], `${path}.${k}`)]));
     throw new Refusal('three.non-json', path, `a ${Object.prototype.toString.call(v)} value is not JSON`);
   };
 
@@ -196,7 +204,7 @@ export function validate(doc) {
     if (e.tag > 10) bad(`entries[${i}].tag`, 'not one of the eleven tags');
     if ((e.tag === TAG.asset || e.tag === TAG.text) && (e.text.length !== 32 || e.num < 1n)) bad(`entries[${i}]`, 'an asset is a 32-byte label and a count');
     if (e.tag !== TAG.array && e.tag !== TAG.object && e.kids.length) bad(`entries[${i}].kids`, 'only an array or an object has parts');
-    if (e.tag === TAG.object && (e.kids.length % 2 !== 0 || e.kids.some((k, at) => at % 2 === 0 && doc.entries[k - 1].tag !== TAG.string))) bad(`entries[${i}].kids`, 'an object is keys and values in turn, and a key is a string');
+    if (e.tag === TAG.object && (e.kids.length % 2 !== 0 || e.kids.some((k, at) => at % 2 === 0 && doc.entries[k - 1].tag !== TAG.string && doc.entries[k - 1].tag !== TAG.ref))) bad(`entries[${i}].kids`, 'an object is keys and values in turn, and a key is a string or a reference');
     const row = `${e.tag}|${e.num}|${hex(e.text)}|${e.kids.join(',')}`;
     if (rows.has(row)) bad(`entries[${i}]`, 'the same content is written twice');
     rows.add(row);
@@ -232,8 +240,11 @@ const uuidFor = (seed, n) => {
 /**
  * The canonical document to Three.js scene JSON, which ObjectLoader.parse reads. `assets` gives an asset's bytes for
  * its label (a Map, or a function); bytes that are missing, or are not the bytes the label names, are refused.
+ *
+ * With `refs`, an asset is not read: it is written as `{ "uothree:asset": label, kind, count }`, a reference the page
+ * resolves by fetching the label (tool/viewer/loader.mjs). This is the skeleton a label loader fetches.
  */
-export function fromCanonical(doc, assets = new Map()) {
+export function fromCanonical(doc, assets = new Map(), { refs = false } = {}) {
   if (doc.format !== FORMAT) throw new Refusal('lex.format', ROOT, `expected ${FORMAT}`);
   validate(doc);
   const seed = digestOf(doc);
@@ -259,14 +270,18 @@ export function fromCanonical(doc, assets = new Map()) {
         const dv = new DataView(e.text.buffer, e.text.byteOffset, e.text.byteLength);
         return Array.from({ length: e.text.length / 8 }, (_, k) => dv.getFloat64(k * 8));
       }
-      case TAG.text: return dec.decode(assetBytes(e, 1n));
+      case TAG.text: return refs ? { 'uothree:asset': `blake3:${hex(e.text)}`, kind: 'text', count: Number(e.num) } : dec.decode(assetBytes(e, 1n));
       case TAG.asset: {
+        if (refs) return { 'uothree:asset': `blake3:${hex(e.text)}`, kind: 'numbers', count: Number(e.num) };
         const bytes = assetBytes(e, 8n);
         const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         return Array.from({ length: bytes.length / 8 }, (_, k) => dv.getFloat64(k * 8));
       }
       case TAG.array: return e.kids.map((k) => decode(k - 1));
-      default: return Object.fromEntries(Array.from({ length: e.kids.length / 2 }, (_, at) => [dec.decode(doc.entries[e.kids[at * 2] - 1].text), decode(e.kids[at * 2 + 1] - 1)]));
+      default: return Object.fromEntries(Array.from({ length: e.kids.length / 2 }, (_, at) => {
+        const key = doc.entries[e.kids[at * 2] - 1];
+        return [key.tag === TAG.ref ? uuid(key.num) : dec.decode(key.text), decode(e.kids[at * 2 + 1] - 1)];
+      }));
     }
   };
   const json = decode(doc.libsRoot - 1);

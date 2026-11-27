@@ -1,7 +1,7 @@
 Feature: scene
 
   The Three.js scene lifted into app/src/Scene.lex.tex by uothree. The model holds 10 nodes and
-  124 entries; its label is blake3:83611999163a7f3c43d0f6f40aa0dc5e2967d8ae0602c9628b99b438a0527860.
+  124 entries; its label is blake3:a74fe78945dd315a4177a595b7e76e058a96a987931a880cbf27a963978b7f5f.
 
   @SCN-01 @build
   Scenario: Every node and entry of the lifted scene is well formed

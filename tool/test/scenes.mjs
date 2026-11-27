@@ -161,4 +161,18 @@ export const scenes = {
     }
     return finish(scene);
   },
+
+  // Interleaved buffers, as glTF models often load: toJSON keys `interleavedBuffers` by their uuids, and each attribute
+  // names its buffer by that uuid. A translation that renames the uuid but not the key breaks the load.
+  interleaved: () => {
+    const scene = new THREE.Scene();
+    const data = new Float32Array(Array.from({ length: 3 * 8 * 6 }, (_, i) => Math.sin(i * 0.7)));
+    const buffer = new THREE.InterleavedBuffer(data, 8);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(buffer, 3, 0));
+    geometry.setAttribute('normal', new THREE.InterleavedBufferAttribute(buffer, 3, 3));
+    geometry.setAttribute('uv', new THREE.InterleavedBufferAttribute(buffer, 2, 6));
+    scene.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial()));
+    return finish(scene);
+  },
 };

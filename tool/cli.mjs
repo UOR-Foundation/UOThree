@@ -5,7 +5,8 @@
 //   uothree project <scene.json | scene.mjs> --into <prism-app>   Three.js -> LexLean
 //   uothree generate <prism-app> --out <scene.json>               LexLean -> Three.js
 //   uothree check <scene.json | scene.mjs> --against <prism-app>  exit 1 when the model is not the scene's projection
-//   uothree view <prism-app> [--name <title>]                     write the app's page: Three.js drawing the model's scene
+//   uothree view <prism-app> --store <url>...                     write the app's page: a viewer that fetches the scene by label
+//   uothree push <prism-app> --into <dir>                         write the scene's objects into a Prism store folder
 // Rules:
 //   uothree project-rules <rules.js> --into <prism-app>           JavaScript -> LexLean, with frontier.toml
 //   uothree generate-rules <prism-app> --out <rules.mjs>          LexLean -> JavaScript
@@ -17,6 +18,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import { fileURLToPath } from 'node:url';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { kappa } from 'prism-code';
 import { Refusal, digestOf, fromCanonical, toCanonical } from './src/canon.mjs';
 import { emitParts, parseParts, theoremNames } from './src/lex.mjs';
 import { emitFloat, emitRules, frontier, generateJs, liftSource, needsFloat, parseRules, ruleTheoremNames } from './src/rules.mjs';
@@ -132,7 +134,14 @@ function readModel(app) {
   while (existsSync(join(source, `${SCENE.module}${texts.length}.lex.tex`))) texts.push(readFileSync(join(source, `${SCENE.module}${texts.length}.lex.tex`), 'utf8'));
   const doc = parseParts(texts);
   const asset = (label) => (existsSync(join(app, assetPath(label))) ? new Uint8Array(readFileSync(join(app, assetPath(label)))) : undefined);
-  return { doc, scene: fromCanonical(doc, asset), parts: texts.length };
+  return { doc, scene: fromCanonical(doc, asset), parts: texts.length, asset };
+}
+
+/** The scene's skeleton: the JSON generated from the model with each asset a reference by label, and its label. */
+function skeletonOf(app) {
+  const { doc, asset } = readModel(app);
+  const bytes = new TextEncoder().encode(JSON.stringify(fromCanonical(doc, asset, { refs: true })));
+  return { doc, bytes, label: kappa(bytes) };
 }
 
 async function main([verb, target, ...rest]) {
@@ -156,24 +165,51 @@ async function main([verb, target, ...rest]) {
     return 0;
   }
   if (verb === 'view' && target) {
-    // The page draws the scene generated from the model, so what is seen is what the model holds.
+    // The page is the viewer and nothing of the scene but its label. The page fetches the skeleton and each asset by
+    // label from the stores named here, and checks every byte. The model answers `scene` with the same label, so the
+    // page can check its label against the verified holo before it uses anything.
     const app = resolve(target);
-    const { doc, scene } = readModel(app);
+    const { doc, bytes, label } = skeletonOf(app);
+    const stores = rest.flatMap((arg, i) => (arg === '--store' && rest[i + 1] ? [rest[i + 1]] : []));
+    if (!stores.length) throw new Refusal('loader.store', '$', 'name at least one store the page may fetch from: --store <https address>');
     const view = join(app, 'app', 'view');
-    const meta = { name: flag(rest, '--name') ?? 'Three.js scene', label: digestOf(doc), objects: doc.nodes.length, entries: doc.entries.length, assets: doc.entries.filter((e) => e.tag === 9 || e.tag === 10).length, theorems: theoremNames(doc).length };
-    // The scene is a script, because a holospace inlines a page's files and fetches nothing. `<` is escaped so no
-    // string in the scene can end the script element it is inlined into.
-    const body = JSON.stringify({ meta, scene }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-    // A holospace does not open a page over 4 MiB ("the View is larger than 4194304 bytes"). Say so here, by name,
-    // before a build that holospace would then refuse. The viewer, the page and what the build adds take about 1 MB.
-    const pageFiles = ['index.html', 'page.css', 'viewer.js'].map((file) => fileURLToPath(new URL(`./viewer/${file}`, import.meta.url)));
-    const size = Buffer.byteLength(body) + pageFiles.reduce((n, file) => n + readFileSync(file).length, 0);
-    if (size > VIEW_BYTES) throw new Refusal('view.too-large', meta.label, `the page would be ${size} bytes, and a holospace opens at most 4194304; this scene has too much image or mesh data to be a holospace page`);
+    const meta = { name: flag(rest, '--name') ?? 'Three.js scene', label: digestOf(doc), objects: doc.nodes.length, entries: doc.entries.length, assets: doc.entries.filter((e) => e.tag === 9 || e.tag === 10).length, theorems: theoremNames(doc).length, skeleton: bytes.length };
+    const body = JSON.stringify({ meta, scene: label, stores }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
     mkdirSync(view, { recursive: true });
     rmSync(join(view, 'app.js'), { force: true });
     for (const file of ['index.html', 'page.css', 'viewer.js']) copyFileSync(fileURLToPath(new URL(`./viewer/${file}`, import.meta.url)), join(view, file));
     writeFileSync(join(view, 'scene.js'), `globalThis.__uothree = ${body};\n`);
-    console.log(`wrote the page for ${meta.objects} objects (${(body.length / 1024).toFixed(0)} KB of scene) in ${ms()}\nnext: npx prism-code build && npx prism-code run`);
+    // The model's answer to `scene`, and the vector that replays it.
+    const model = join(app, 'app', 'src', 'App.lex.tex');
+    const before = readFileSync(model, 'utf8');
+    const after = before
+      .replace(/(name: sceneLabel,\n  parameters: \[\],\n  result: Bytes,\n  body: \(prim utf8_encode ")[^"]*(" : Bytes\))/, `$1${label}$2`)
+      .replace(/(request := \(prim utf8_encode "scene" : Bytes\), response := \(prim utf8_encode ")[^"]*(" : Bytes\))/, `$1${label}$2`);
+    if (!after.includes(`"${label}" : Bytes)}`) || !after.includes(`body: (prim utf8_encode "${label}" : Bytes)`)) throw new Refusal('view.model', model, 'the model has no scene route to answer with the label');
+    writeFileSync(model, after);
+    const page = ['index.html', 'page.css', 'viewer.js', 'scene.js'].reduce((n, file) => n + readFileSync(join(view, file)).length, 0);
+    console.log(`wrote a ${(page / 1024).toFixed(0)} KB page for ${meta.objects} objects; the scene is ${label} (${(bytes.length / 1024).toFixed(0)} KB of skeleton and ${meta.assets} assets, fetched by label) in ${ms()}`);
+    console.log(`next: node tool/cli.mjs push ${target} --into <store folder>, then npx prism-code build`);
+    return 0;
+  }
+  if (verb === 'push' && target && into) {
+    // A Prism store as holospace reads one (stores.mjs): each object a file named by the hex of its label.
+    const app = resolve(target);
+    const { doc, bytes, label } = skeletonOf(app);
+    mkdirSync(into, { recursive: true });
+    const objects = [[label, bytes]];
+    for (const e of doc.entries) if (e.tag === 9 || e.tag === 10) { const asset = `blake3:${Buffer.from(e.text).toString('hex')}`; objects.push([asset, readFileSync(join(app, assetPath(asset)))]); }
+    let written = 0;
+    let total = 0;
+    for (const [name, data] of objects) {
+      if (kappa(data) !== name) throw new Refusal('asset.label-mismatch', name, 'the bytes are not the bytes this label names');
+      total += data.length;
+      const path = join(into, name.slice(7));
+      if (existsSync(path)) continue;
+      writeFileSync(path, data);
+      written += 1;
+    }
+    console.log(`store ${into}: ${objects.length} objects, ${(total / 1048576).toFixed(1)} MB, ${written} new, in ${ms()}\nscene ${label}`);
     return 0;
   }
   if (verb === 'check' && target && against) {
@@ -201,7 +237,7 @@ async function main([verb, target, ...rest]) {
     console.log(`current: the model is the rules file's projection, byte for byte (${ms()})`);
     return 0;
   }
-  console.error('usage:\n  uothree project <scene.json | scene.mjs> --into <prism-app>\n  uothree generate <prism-app> --out <scene.json>\n  uothree check <scene.json | scene.mjs> --against <prism-app>\n  uothree view <prism-app> [--name <title>]\n  uothree project-rules <rules.js> --into <prism-app>\n  uothree generate-rules <prism-app> --out <rules.mjs>\n  uothree check-rules <rules.js> --against <prism-app>');
+  console.error('usage:\n  uothree project <scene.json | scene.mjs> --into <prism-app>\n  uothree generate <prism-app> --out <scene.json>\n  uothree check <scene.json | scene.mjs> --against <prism-app>\n  uothree view <prism-app> --store <https address>... [--name <title>]\n  uothree push <prism-app> --into <store folder>\n  uothree project-rules <rules.js> --into <prism-app>\n  uothree generate-rules <prism-app> --out <rules.mjs>\n  uothree check-rules <rules.js> --against <prism-app>');
   return 64;
 }
 

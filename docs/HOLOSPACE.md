@@ -44,6 +44,9 @@ holospace checks the app before it runs it.
 
 ## Limits found
 
+Superseded in part by `docs/LABEL-LOADER.md`: the page now fetches its scene
+by label, so a scene's size no longer counts against the page.
+
 - **A page may be at most 4 MiB.** Holospace says "the View is larger than
   4194304 bytes" and does not open it. The scene travels in the page, so a
   scene with more than about 3 MB of mesh and image data cannot run there.
