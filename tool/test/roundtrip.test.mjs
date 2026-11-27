@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { Refusal, canonicalBytes, fromCanonical, toCanonical } from '../src/canon.mjs';
-import { emit, parse } from '../src/lex.mjs';
+import { PART_BYTES, emit, emitParts, parse, parseParts } from '../src/lex.mjs';
 import { scenes } from './scenes.mjs';
 
 const text = (doc) => Buffer.from(canonicalBytes(doc)).toString();
@@ -108,4 +108,26 @@ test('a long string (an embedded image) is an asset, and a short one stays in th
   assert.ok(!lex.includes('41'.repeat(100)) && lex.includes(Buffer.from('short').toString('hex')));
   assert.equal(fromCanonical(parse(lex), assets).object.userData.image, image);
   refused(() => fromCanonical(parse(lex)), 'asset.missing');
+});
+
+test('a scene too large for one LexLean file is written over several modules, and reads back from them', () => {
+  const scene = scenes.large();
+  for (let copy = 0; copy < 7; copy++) for (const mesh of [...scenes.large().children]) scene.add(mesh);
+  scene.updateMatrixWorld(true);
+  const doc = toCanonical(scene.toJSON());
+  assert.equal(doc.nodes.length, 9601);
+  refused(() => emit(doc), 'lex.too-large');
+  const parts = emitParts(doc);
+  assert.ok(parts.length >= 2, `${parts.length} parts`);
+  assert.deepEqual(parts.map((p) => p.module), parts.map((_, i) => (i ? `Scene${i}` : 'Scene')));
+  for (const part of parts) assert.ok(Buffer.byteLength(part.text) <= PART_BYTES + 400, part.module);
+  assert.match(parts[1].text, /\\importmodule\{Scene\}/);
+  assert.ok(parts[1].text.includes('(record Scene::Node {') || parts[1].text.includes('(record Scene::Entry {'));
+  const read = parseParts(parts.map((p) => p.text));
+  assert.equal(text(read), text(doc));
+  assert.equal(text(toCanonical(fromCanonical(read))), text(doc));
+  // A part missing, out of order, or edited is not the scene's text.
+  refused(() => parseParts(parts.slice(0, -1).map((p) => p.text)), 'lex.noncanonical');
+  refused(() => parseParts([parts[1].text, parts[0].text]), 'lex.noncanonical');
+  refused(() => parseParts([parts[0].text, parts[1].text.replace('kind := 13,', 'kind :=  13,'), ...parts.slice(2).map((p) => p.text)]), 'lex.noncanonical');
 });

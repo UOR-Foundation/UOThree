@@ -16,8 +16,10 @@ After `project`: `npx prism-code lock`, then `npx prism-code build`.
 
 ## What it does
 
-- `project` writes `app/src/Scene.lex.tex`, one row in `model/ids.toml`
-  (`SCN-01`), and `features/suites/scene.feature`.
+- `project` writes `app/src/Scene.lex.tex` (and `Scene1`, `Scene2`, … for a
+  large scene), one row in `model/ids.toml` (`SCN-01`), and
+  `features/suites/scene.feature`. It removes parts a smaller scene no
+  longer needs.
 - The model holds a table of nodes and a table of entries. Every number is
   its IEEE 754 bit pattern. Every uuid is an ordinal.
 - Entries are addressed by content: a value that occurs many times is one
@@ -107,7 +109,9 @@ What is carried, each with its reason in `frontier.toml`: `float`,
 - The float model is tested against the machine and proved on fixed cases.
   It is not proved equal to IEEE 754 for every input.
 - Proved rule theorems are single cases, not laws over all inputs.
-- A module over 4 MB is refused. Vertex buffers no longer count toward it.
+- A scene too large for one LexLean file (4 MB) is written over several
+  modules: `Scene`, then `Scene1`, `Scene2`, each importing the first. A
+  scene over 60 MB of model is refused.
 - Textures with images are untested: Node has no image decoder.
 - A scene file written by an older three is exact through the model, but
   three rewrites it on load, so it differs after three saves it again.

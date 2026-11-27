@@ -43,9 +43,11 @@ Before these fixes, 3 of the first 5 scenes were refused.
 
 ### Limits the real scenes show
 
-- **About 6,000 objects.** `webgl_lod` makes a 4,089 KB module, at LexLean's
-  4 MB file limit. A larger scene is refused as `lex.too-large`. Splitting a
-  scene over several modules is not built.
+- **Large scenes build slowly.** `webgl_lod`, 6,003 objects and 12,178
+  entries, was at LexLean's 4 MB file limit and is now written as two
+  modules. Lean's kernel proved all 74 of its theorems, and the build took
+  19.6 minutes. Translating it took half a second each way; the time is in
+  loading and proving the model. A scene over 60 MB of model is refused.
 - **Exactness is of the JSON.** These scenes were not loaded back through
   `ObjectLoader` and rendered: the tool runs in Node, which has no image
   decoder. The round trip through `ObjectLoader` is tested on the nine

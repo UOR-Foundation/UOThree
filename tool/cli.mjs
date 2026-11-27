@@ -12,11 +12,11 @@
 //
 // A scene.json is what scene.toJSON() returns. A scene.mjs exports a function (default, or named `scene`) that
 // returns a THREE.Scene; it is run here, in this process, to take its toJSON. A rules file is only read, never run.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Refusal, digestOf, fromCanonical, toCanonical } from './src/canon.mjs';
-import { emit, parse, theoremNames } from './src/lex.mjs';
+import { emitParts, parseParts, theoremNames } from './src/lex.mjs';
 import { emitFloat, emitRules, frontier, generateJs, liftSource, needsFloat, parseRules, ruleTheoremNames } from './src/rules.mjs';
 
 const FLOAT = { id: 'RUL-02', statement: 'The float model gives the IEEE 754 result on each fixed case it states' };
@@ -25,6 +25,14 @@ const SCENE = { module: 'Scene', id: 'SCN-01', statement: 'Every node and entry 
 const RULES = { module: 'Rules', id: 'RUL-01', statement: 'Every assertion the rules file makes about its lifted functions holds' };
 
 /** lexlean.toml with one more entry point. LexLean wants them unique and sorted. */
+/** lexlean.toml with exactly these entry points for the scene's modules, and every other entry point kept. */
+function withSceneEntries(config, module, entries) {
+  return config.replace(/entrypoints = \[([^\]]*)\]/, (_, inner) => {
+    const others = inner.split(',').map((s) => s.trim()).filter((s) => s && !new RegExp(`^"src/${module}\\d*\\.lex\\.tex"$`).test(s));
+    return `entrypoints = [${[...new Set([...others, ...entries.map((e) => `"${e}"`)])].sort().join(', ')}]`;
+  });
+}
+
 function withEntry(config, entry) {
   return config.replace(/entrypoints = \[([^\]]*)\]/, (_, inner) => {
     const all = new Set([...inner.split(',').map((s) => s.trim()).filter(Boolean), `"${entry}"`]);
@@ -63,15 +71,18 @@ function sceneProjection(json, appDir) {
   const doc = toCanonical(json, assets);
   const read = (path) => readFileSync(join(appDir, path), 'utf8');
   const { module, id, statement } = SCENE;
+  const parts = emitParts(doc, module);
   const files = new Map([
-    [`app/src/${module}.lex.tex`, emit(doc, module)],
-    ['app/lexlean.toml', withEntry(read('app/lexlean.toml'), `src/${module}.lex.tex`)],
+    ['app/lexlean.toml', withSceneEntries(read('app/lexlean.toml'), module, parts.map((p) => `src/${p.module}.lex.tex`))],
     ['model/ids.toml', withRows(read('model/ids.toml'), 'scene', row(SCENE, 'scene', theoremNames(doc, module)))],
     ['features/suites/scene.feature', `Feature: scene\n\n  The Three.js scene lifted into app/src/${module}.lex.tex by uothree. The model holds ${doc.nodes.length} nodes and\n  ${doc.entries.length} entries; its label is ${digestOf(doc)}.\n\n  @${id} @build\n  Scenario: ${statement}\n    Given the scene model in app/src/${module}.lex.tex\n    When prism-code check has Lean's kernel prove every theorem ${id} names\n    Then each node's parent comes before it, its references are in range and its matrix is 16 finite numbers or absent\n    And each entry names only entries before it, its tag is one of the nine and its number is not NaN\n`],
   ]);
+  for (const part of parts) files.set(`app/src/${part.module}.lex.tex`, part.text);
+  // A part left from a larger scene projected before is removed: null means the file must not be there.
+  for (const name of readdirSync(join(appDir, 'app', 'src'))) if (new RegExp(`^${module}\\d+\\.lex\\.tex$`).test(name) && !files.has(`app/src/${name}`)) files.set(`app/src/${name}`, null);
   // An asset is a file named by its label, in the page folder, so the holo carries it and its label covers it.
   for (const [label, bytes] of assets) files.set(assetPath(label), bytes);
-  return { doc, files, assets };
+  return { doc, files, assets, parts };
 }
 
 /** The files a rules projection is. */
@@ -100,9 +111,15 @@ function rulesProjection(source, file, appDir) {
 
 const assetPath = (label) => `app/view/assets/${label.slice(7)}.bin`;
 const flag = (args, name) => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1]; };
-const write = (appDir, files) => { for (const [path, text] of files) { mkdirSync(dirname(join(appDir, path)), { recursive: true }); writeFileSync(join(appDir, path), text); } };
+const write = (appDir, files) => {
+  for (const [path, text] of files) {
+    if (text === null) { rmSync(join(appDir, path), { force: true }); continue; }
+    mkdirSync(dirname(join(appDir, path)), { recursive: true });
+    writeFileSync(join(appDir, path), text);
+  }
+};
 const same = (had, want) => (typeof want === 'string' ? had.toString('utf8') === want : Buffer.compare(had, Buffer.from(want)) === 0);
-const staleIn = (appDir, files) => [...files].filter(([path, want]) => !existsSync(join(appDir, path)) || !same(readFileSync(join(appDir, path)), want)).map(([path]) => path);
+const staleIn = (appDir, files) => [...files].filter(([path, want]) => (want === null ? existsSync(join(appDir, path)) : !existsSync(join(appDir, path)) || !same(readFileSync(join(appDir, path)), want))).map(([path]) => path);
 
 async function main([verb, target, ...rest]) {
   const started = performance.now();
@@ -112,14 +129,17 @@ async function main([verb, target, ...rest]) {
   const out = flag(rest, '--out') && resolve(flag(rest, '--out'));
 
   if (verb === 'project' && target && into) {
-    const { doc, files, assets } = sceneProjection(await readScene(target), into);
+    const { doc, files, assets, parts } = sceneProjection(await readScene(target), into);
     write(into, files);
-    console.log(`projected ${doc.nodes.length} nodes, ${doc.entries.length} entries, ${assets.size} assets, ${theoremNames(doc).length} theorems in ${ms()}`);
+    console.log(`projected ${doc.nodes.length} nodes, ${doc.entries.length} entries, ${assets.size} assets, ${parts.length} module${parts.length === 1 ? '' : 's'}, ${theoremNames(doc).length} theorems in ${ms()}`);
     console.log(`scene ${digestOf(doc)}\nnext: npx prism-code lock && npx prism-code build`);
     return 0;
   }
   if (verb === 'generate' && target && out) {
-    const doc = parse(readFileSync(join(resolve(target), 'app', 'src', `${SCENE.module}.lex.tex`), 'utf8'));
+    const source = join(resolve(target), 'app', 'src');
+    const texts = [readFileSync(join(source, `${SCENE.module}.lex.tex`), 'utf8')];
+    while (existsSync(join(source, `${SCENE.module}${texts.length}.lex.tex`))) texts.push(readFileSync(join(source, `${SCENE.module}${texts.length}.lex.tex`), 'utf8'));
+    const doc = parseParts(texts);
     const app = resolve(target);
     const asset = (label) => (existsSync(join(app, assetPath(label))) ? new Uint8Array(readFileSync(join(app, assetPath(label)))) : undefined);
     writeFileSync(out, `${JSON.stringify(fromCanonical(doc, asset))}\n`);

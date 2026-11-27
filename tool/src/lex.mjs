@@ -1,7 +1,8 @@
-// The canonical scene document <-> one LexLean 1.2 module, in one normal form.
+// The canonical scene document <-> LexLean 1.2 modules, in one normal form.
 //
-// emit writes the module; parse reads it back and refuses any text that is not exactly what emit writes for the
-// document it read. So a scene has one LexLean text, and a LexLean text has one scene.
+// emitParts writes the modules; parseParts reads them back and refuses any text that is not exactly what emitParts
+// writes for the document it read. So a scene has one LexLean text, and a LexLean text has one scene. A scene too
+// large for one LexLean file is written over several: the first holds the structures and checks, the rest import it.
 import { readFileSync } from 'node:fs';
 import { FORMAT, KINDS, Refusal, validate } from './canon.mjs';
 import { definitionsOf } from './rules.mjs';
@@ -117,19 +118,26 @@ definition{
 }
 `;
 
-/** The names of the theorems emit states for a document, as `Module.name`. */
-export function theoremNames(doc, module = 'Scene') {
-  const names = [`${module}.header_in_range`];
-  chunks(doc.nodes).forEach((_, k) => names.push(`${module}.nodes${k}_well_formed`));
-  chunks(doc.entries).forEach((_, k) => names.push(`${module}.entries${k}_well_formed`));
-  return names;
-}
+/** A part is kept under this size, safely below LexLean's limit for one file. */
+export const PART_BYTES = 3500000;
+/** lexlean.toml's max_total_source_bytes, less room for the app's other modules. */
+export const MAX_SCENE_BYTES = 60000000;
 
-/** The canonical document as one LexLean module. */
-export function emit(doc, module = 'Scene') {
-  if (doc.format !== FORMAT) throw new Refusal('lex.format', '$', `expected ${FORMAT}`);
-  const parts = [
-    `\\begin{lexlean}{${module}}\n\\useglossary{lexlean.std.bool@1.2.0}\n\\useglossary{lexlean.std.nat@1.2.0}\n\\useglossary{prism.arch@1.0.0}\n\\title{Bounded byte buffer}\n\\begin{semanticmodule}\n${PRELUDE}`,
+const head = (module, imports) => `\\begin{lexlean}{${module}}\n\\useglossary{lexlean.std.bool@1.2.0}\n\\useglossary{lexlean.std.nat@1.2.0}\n\\useglossary{prism.arch@1.0.0}\n${imports ? `\\importmodule{${imports}}\n` : ''}\\title{Bounded byte buffer}\n\\begin{semanticmodule}\n`;
+const FOOT = '\\end{semanticmodule}\n\\end{lexlean}\n';
+const partName = (module, index) => (index === 0 ? module : `${module}${index}`);
+
+// The tables of a scene, in order: each is a chunk of rows and the theorem about it. `q` is the prefix the first
+// module's names take: nothing inside it, `Scene::` in a later part.
+const tablesOf = (doc) => [
+  ...chunks(doc.nodes).map((rows, k) => ({ name: `nodes${k}`, text: (q) => `${table(`nodes${k}`, `${q}Node`, rows.map((n) => nodeRow(n).replace('(record Node {', `(record ${q}Node {`)))}\n${theorem(`nodes${k}_well_formed`, `((${q}nodesWellFormed (nodes${k}) ${k * CHUNK}) && ((${q}nodesLength (nodes${k})) =? ${rows.length}))`)}` })),
+  ...chunks(doc.entries).map((rows, k) => ({ name: `entries${k}`, text: (q) => `${table(`entries${k}`, `${q}Entry`, rows.map((e) => entryRow(e).replace('(record Entry {', `(record ${q}Entry {`)))}\n${theorem(`entries${k}_well_formed`, `((${q}entriesWellFormed (entries${k}) ${k * CHUNK}) && ((${q}entriesLength (entries${k})) =? ${rows.length}))`)}` })),
+];
+
+/** Which part each table goes in: the first part is filled, then the next, none past PART_BYTES. */
+function layout(doc, module) {
+  const first = [
+    `${head(module, null)}${PRELUDE}`,
     constant('nodeCount', doc.nodes.length),
     constant('entryCount', doc.entries.length),
     constant('uidCount', doc.uidCount),
@@ -139,21 +147,50 @@ export function emit(doc, module = 'Scene') {
     CHECKS,
     theorem('header_in_range', all(['(1 <=? (nodeCount))', '((nodeCount) <=? (uidCount))', '(1 <=? (libsRoot))', '((libsRoot) <=? (entryCount))'])),
   ];
-  chunks(doc.nodes).forEach((rows, k) => {
-    parts.push(table(`nodes${k}`, 'Node', rows.map(nodeRow)));
-    parts.push(theorem(`nodes${k}_well_formed`, `((nodesWellFormed (nodes${k}) ${k * CHUNK}) && ((nodesLength (nodes${k})) =? ${rows.length}))`));
-  });
-  chunks(doc.entries).forEach((rows, k) => {
-    parts.push(table(`entries${k}`, 'Entry', rows.map(entryRow)));
-    parts.push(theorem(`entries${k}_well_formed`, `((entriesWellFormed (entries${k}) ${k * CHUNK}) && ((entriesLength (entries${k})) =? ${rows.length}))`));
-  });
-  const text = `${parts.join('\n')}\\end{semanticmodule}\n\\end{lexlean}\n`;
-  if (Buffer.byteLength(text) > MAX_MODULE_BYTES) throw new Refusal('lex.too-large', '$', `the module would be ${Buffer.byteLength(text)} bytes, over LexLean's ${MAX_MODULE_BYTES}; large buffers need the asset route, which is not built`);
-  return text;
+  const parts = [{ module, pieces: first, bytes: first.reduce((n, p) => n + Buffer.byteLength(p) + 1, 0), tables: [] }];
+  for (const t of tablesOf(doc)) {
+    let part = parts[parts.length - 1];
+    const size = Buffer.byteLength(t.text(parts.length === 1 ? '' : `${module}::`)) + 1;
+    if (part.bytes + size > PART_BYTES && part.tables.length) {
+      part = { module: partName(module, parts.length), pieces: [head(partName(module, parts.length), module)], bytes: 300, tables: [] };
+      parts.push(part);
+    }
+    const text = t.text(parts.length === 1 ? '' : `${module}::`);
+    if (Buffer.byteLength(text) > PART_BYTES) throw new Refusal('lex.too-large', t.name, `one table of ${CHUNK} rows is ${Buffer.byteLength(text)} bytes, more than a LexLean file holds`);
+    part.pieces.push(text.trimEnd() + '\n');
+    part.bytes += Buffer.byteLength(text) + 1;
+    part.tables.push(t.name);
+  }
+  return parts;
+}
+
+/** The names of the theorems the scene's modules state, as `Module.name`. */
+export function theoremNames(doc, module = 'Scene') {
+  const parts = layout(doc, module);
+  return [`${module}.header_in_range`, ...parts.flatMap((p) => p.tables.map((name) => `${p.module}.${name}_well_formed`))];
+}
+
+/**
+ * The canonical document as LexLean modules: `[{ module, text }]`. The first holds the structures, the checks and
+ * as many tables as fit; each later part imports it and holds more tables. A scene that fits is one module.
+ */
+export function emitParts(doc, module = 'Scene') {
+  if (doc.format !== FORMAT) throw new Refusal('lex.format', '$', `expected ${FORMAT}`);
+  const parts = layout(doc, module).map((p) => ({ module: p.module, text: `${p.pieces.join('\n')}${FOOT}` }));
+  const total = parts.reduce((n, p) => n + Buffer.byteLength(p.text), 0);
+  if (total > MAX_SCENE_BYTES) throw new Refusal('lex.too-large', '$', `the scene would be ${total} bytes of model, over the ${MAX_SCENE_BYTES} a LexLean project holds`);
+  return parts;
+}
+
+/** The canonical document as one LexLean module. A scene that needs more than one is refused here: use emitParts. */
+export function emit(doc, module = 'Scene') {
+  const parts = emitParts(doc, module);
+  if (parts.length > 1) throw new Refusal('lex.too-large', '$', `the scene needs ${parts.length} modules; emitParts writes them`);
+  return parts[0].text;
 }
 
 // Reading. Only the terms emit writes: Nat literals, hex bytes, records and cons lists.
-const TOKEN = /\(|\)|\{|\}|,|:=|[A-Za-z0-9_.]+/g;
+const TOKEN = /\(|\)|\{|\}|,|:=|[A-Za-z0-9_.]+(?:::[A-Za-z0-9_.]+)*/g;
 
 function parseTable(body, type, fields, where) {
   const tokens = body.match(TOKEN) ?? [];
@@ -196,13 +233,23 @@ function parseTable(body, type, fields, where) {
 
 const NODE_FIELDS = [['kind', 'nat'], ['parent', 'nat'], ['matrix', 'matrix'], ['geometry', 'nat'], ['material', 'nat'], ['uid', 'nat'], ['extra', 'nat']];
 const ENTRY_FIELDS = [['tag', 'nat'], ['num', 'big'], ['text', 'bytes'], ['kids', 'nats']];
+const moduleOf = (text) => /^\\begin\{lexlean\}\{([A-Za-z0-9_.]+)\}\n/.exec(text)?.[1];
 
-/** One LexLean module, as emit writes it, back to the canonical document. Any other text is refused. */
-export function parse(text) {
-  const module = /^\\begin\{lexlean\}\{([A-Za-z0-9_.]+)\}\n/.exec(text)?.[1];
+/**
+ * The scene's modules, as emitParts writes them and in that order, back to the canonical document. Any other
+ * text, a part missing, or a part too many is refused.
+ */
+export function parseParts(texts) {
+  const module = moduleOf(texts[0] ?? '');
   if (!module) throw new Refusal('lex.noncanonical', '$', 'not a LexLean module');
   const definitions = new Map();
-  for (const m of text.matchAll(/definition\{\n  name: (\w+),\n  parameters: \[\],\n  result: ([^\n]+),\n  body: ([\s\S]*?)\n\}\n/g)) definitions.set(m[1], { result: m[2], body: m[3] });
+  texts.forEach((text, index) => {
+    const q = index === 0 ? '' : `${module}::`;
+    for (const m of text.matchAll(/definition\{\n  name: (\w+),\n  parameters: \[\],\n  result: ([^\n]+),\n  body: ([\s\S]*?)\n\}\n/g)) {
+      if (definitions.has(m[1])) throw new Refusal('lex.noncanonical', m[1], 'defined twice across the scene\'s modules');
+      definitions.set(m[1], { result: m[2], body: m[3], q });
+    }
+  });
   const number = (name) => {
     const d = definitions.get(name);
     if (!d || d.result !== 'Nat' || !/^(0|[1-9][0-9]*)$/.test(d.body)) throw new Refusal('lex.noncanonical', name, 'expected a Nat constant');
@@ -210,7 +257,7 @@ export function parse(text) {
   };
   const rowsOf = (prefix, type, fields) => {
     const rows = [];
-    for (let k = 0; definitions.has(`${prefix}${k}`); k++) rows.push(...parseTable(definitions.get(`${prefix}${k}`).body, type, fields, `${prefix}${k}`));
+    for (let k = 0; definitions.has(`${prefix}${k}`); k++) { const d = definitions.get(`${prefix}${k}`); rows.push(...parseTable(d.body, `${d.q}${type}`, fields, `${prefix}${k}`)); }
     return rows;
   };
   const doc = {
@@ -222,6 +269,10 @@ export function parse(text) {
     geometryCount: number('geometryCount'),
     materialCount: number('materialCount'),
   };
-  if (emit(doc, module) !== text) throw new Refusal('lex.noncanonical', '$', 'the module is not the text emit writes for the scene it holds');
+  const written = emitParts(doc, module);
+  if (written.length !== texts.length || written.some((p, i) => p.text !== texts[i])) throw new Refusal('lex.noncanonical', '$', 'the modules are not the text emitParts writes for the scene they hold');
   return validate(doc);
 }
+
+/** One LexLean module, as emit writes it, back to the canonical document. Any other text is refused. */
+export const parse = (text) => parseParts([text]);
