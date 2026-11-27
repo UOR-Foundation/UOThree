@@ -45,6 +45,35 @@ const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) 
 const sortedKeys = (o) => Object.keys(o).filter((k) => o[k] !== undefined).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 const NAN = 'NaN equals nothing, itself included, so it has no canonical form';
 
+// Numbers as their IEEE double bits, big-endian, eight bytes each: the bytes a number asset is and is labelled by.
+// Done in bulk (one typed copy and a byte swap) rather than a DataView call per number; the bytes are the same.
+const LITTLE = new Uint8Array(new Float64Array([1]).buffer)[7] === 0x3f;
+function bigEndianBytes(values, path) {
+  const n = values.length;
+  const doubles = new Float64Array(n);
+  doubles.set(values);
+  for (let i = 0; i < n; i += 1) if (doubles[i] !== doubles[i]) throw new Refusal('three.nan', `${path}[${i}]`, NAN);
+  const native = new Uint8Array(doubles.buffer);
+  if (!LITTLE) return native;
+  const out = new Uint8Array(n * 8);
+  for (let i = 0; i < out.length; i += 8) {
+    out[i] = native[i + 7]; out[i + 1] = native[i + 6]; out[i + 2] = native[i + 5]; out[i + 3] = native[i + 4];
+    out[i + 4] = native[i + 3]; out[i + 5] = native[i + 2]; out[i + 6] = native[i + 1]; out[i + 7] = native[i];
+  }
+  return out;
+}
+/** The numbers big-endian IEEE double bytes hold, as a Float64Array. */
+export function numbersOf(bytes) {
+  const out = new Float64Array(bytes.length / 8);
+  const native = new Uint8Array(out.buffer);
+  if (!LITTLE) { native.set(bytes); return out; }
+  for (let i = 0; i < bytes.length; i += 8) {
+    native[i] = bytes[i + 7]; native[i + 1] = bytes[i + 6]; native[i + 2] = bytes[i + 5]; native[i + 3] = bytes[i + 4];
+    native[i + 4] = bytes[i + 3]; native[i + 5] = bytes[i + 2]; native[i + 6] = bytes[i + 1]; native[i + 7] = bytes[i];
+  }
+  return out;
+}
+
 /**
  * Three.js scene JSON (the object scene.toJSON() returns) to the canonical document. Large number arrays (vertex
  * buffers) are put in `assets`, label to bytes; the document holds only each one's label and count.
@@ -118,20 +147,18 @@ export function toCanonical(json, assets = new Map()) {
       assets.set(label, bytes);
       return intern(TAG.text, BigInt(bytes.length), Uint8Array.from(Buffer.from(label.slice(7), 'hex')), []);
     }
-    if (Array.isArray(v)) {
-      if (v.length > 0 && v.every((x) => typeof x === 'number')) {
-        const bytes = new Uint8Array(v.length * 8);
-        const dv = new DataView(bytes.buffer);
-        v.forEach((x, i) => {
-          if (Number.isNaN(x)) throw new Refusal('three.nan', `${path}[${i}]`, NAN);
-          dv.setFloat64(i * 8, x);
-        });
+    // A typed array (a buffer as three holds it) is taken as the array of its numbers, with no copy into a JS array
+    // first: each element is read as a number and written as IEEE bits, exactly as the same values in an Array are.
+    const numeric = ArrayBuffer.isView(v) && !(v instanceof DataView) && !(v instanceof BigInt64Array) && !(v instanceof BigUint64Array);
+    if (Array.isArray(v) || numeric) {
+      if (v.length > 0 && (numeric || v.every((x) => typeof x === 'number'))) {
+        const bytes = bigEndianBytes(v, path);
         if (v.length <= INLINE_NUMBERS) return intern(TAG.numbers, 0n, bytes, []);
         const label = kappa(bytes);
         assets.set(label, bytes);
         return intern(TAG.asset, BigInt(v.length), Uint8Array.from(Buffer.from(label.slice(7), 'hex')), []);
       }
-      return intern(TAG.array, 0n, NONE, v.map((x, i) => {
+      return intern(TAG.array, 0n, NONE, Array.from(v, (x, i) => {
         if (x === undefined) throw new Refusal('three.non-json', `${path}[${i}]`, 'an array holds undefined');
         return encode(x, `${path}[${i}]`);
       }));
@@ -244,7 +271,7 @@ const uuidFor = (seed, n) => {
  * With `refs`, an asset is not read: it is written as `{ "uothree:asset": label, kind, count }`, a reference the page
  * resolves by fetching the label (tool/viewer/loader.mjs). This is the skeleton a label loader fetches.
  */
-export function fromCanonical(doc, assets = new Map(), { refs = false } = {}) {
+export function fromCanonical(doc, assets = new Map(), { refs = false, typed = false } = {}) {
   if (doc.format !== FORMAT) throw new Refusal('lex.format', ROOT, `expected ${FORMAT}`);
   validate(doc);
   const seed = digestOf(doc);
@@ -273,9 +300,9 @@ export function fromCanonical(doc, assets = new Map(), { refs = false } = {}) {
       case TAG.text: return refs ? { 'uothree:asset': `blake3:${hex(e.text)}`, kind: 'text', count: Number(e.num) } : dec.decode(assetBytes(e, 1n));
       case TAG.asset: {
         if (refs) return { 'uothree:asset': `blake3:${hex(e.text)}`, kind: 'numbers', count: Number(e.num) };
-        const bytes = assetBytes(e, 8n);
-        const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        return Array.from({ length: bytes.length / 8 }, (_, k) => dv.getFloat64(k * 8));
+        // An asset's numbers: an Array, or with `typed` a Float64Array, which three takes as it is.
+        const numbers = numbersOf(assetBytes(e, 8n));
+        return typed ? numbers : Array.from(numbers);
       }
       case TAG.array: return e.kids.map((k) => decode(k - 1));
       default: return Object.fromEntries(Array.from({ length: e.kids.length / 2 }, (_, at) => {
