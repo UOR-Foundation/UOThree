@@ -134,8 +134,12 @@ export function labelSource({ stores, fetch, hasher, hash, cache = null, onFetch
   return (label, size) => { if (!pending.has(label)) pending.set(label, get(label, size)); return pending.get(label); };
 }
 
-const isReference = (value) => value !== null && typeof value === 'object' && typeof value[KEY] === 'string' && Object.keys(value).length === 3 && (value.kind === 'numbers' || value.kind === 'text') && Number.isSafeInteger(value.count);
-const sizeOf = (reference) => reference.count * (reference.kind === 'numbers' ? 8 : 1);
+const TYPED = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array };
+const isReference = (value) => value !== null && typeof value === 'object' && typeof value[KEY] === 'string' && Number.isSafeInteger(value.count)
+  && ((Object.keys(value).length === 3 && (value.kind === 'numbers' || value.kind === 'text')) || (Object.keys(value).length === 4 && value.kind === 'typed' && Object.hasOwn(TYPED, value.type)));
+const sizeOf = (reference) => reference.count * (reference.kind === 'numbers' ? 8 : reference.kind === 'typed' ? TYPED[reference.type].BYTES_PER_ELEMENT : 1);
+// A typed buffer's bytes, little-endian, as that kind: on this (little-endian) machine a copy into an aligned buffer.
+const typedFrom = (reference, bytes) => { const out = new TYPED[reference.type](reference.count); new Uint8Array(out.buffer).set(bytes); return out; };
 
 /** Every asset reference in a skeleton, once each. */
 export function assetsOf(skeleton) {
@@ -175,6 +179,8 @@ const checkSize = (reference, bytes) => {
 export function decodeAsset(reference, bytes) {
   checkSize(reference, bytes);
   if (reference.kind === 'text') return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  // As JSON holds it, which is what generate writes: an Array. (decodeNumbers gives a buffer its typed array, no copy between.)
+  if (reference.kind === 'typed') return Array.from(typedFrom(reference, bytes));
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const out = new Array(reference.count);
   for (let i = 0; i < reference.count; i++) out[i] = view.getFloat64(i * 8);
@@ -184,6 +190,7 @@ export function decodeAsset(reference, bytes) {
 /** The numbers of an asset as a typed array of the given constructor, for a buffer attribute, with no array between. */
 export function decodeNumbers(reference, bytes, Typed) {
   checkSize(reference, bytes);
+  if (reference.kind === 'typed') { const values = typedFrom(reference, bytes); return values instanceof Typed ? values : Typed.from(values); }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const out = new Typed(reference.count);
   for (let i = 0; i < reference.count; i++) out[i] = view.getFloat64(i * 8);

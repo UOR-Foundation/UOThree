@@ -25,7 +25,7 @@ function bigApp() {
   const scene = scenes.buffersLinesPoints();
   scene.userData.image = `data:image/png;base64,${'Q'.repeat(3500000)}`;
   const big = scene.children[0].geometry.clone();
-  big.setAttribute('position', new big.attributes.position.constructor(new Float32Array(3 * 70000).map((_, i) => Math.sin(i)), 3));
+  big.setAttribute('position', new big.attributes.position.constructor(new Float32Array(3 * 140000).map((_, i) => Math.sin(i)), 3));
   scene.children[0].geometry = big;
   writeFileSync(join(dir, 'scene.json'), JSON.stringify(scene.toJSON()));
   for (const args of [['project', join(dir, 'scene.json'), '--into', dir], ['view', dir, '--store', STORE], ['push', dir, '--into', join(dir, 'store')]]) assert.equal(cli(...args).status, 0, args[0]);

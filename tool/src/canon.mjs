@@ -6,7 +6,7 @@
 // rounded. Three's random uuids are replaced by ordinals, so the same scene always gives the same bytes.
 import { kappa } from 'prism-code';
 
-export const FORMAT = 'uothree/scene/4';
+export const FORMAT = 'uothree/scene/5';
 
 import { finite, notNan } from '../core/checks.js';
 import { KINDS } from './kinds.mjs';
@@ -14,7 +14,49 @@ import { KINDS } from './kinds.mjs';
 /** The object types a scene knows, as the app's model lists them. kind = index + 1. */
 export { KINDS };
 
-export const TAG = { null: 0, false: 1, true: 2, number: 3, string: 4, array: 5, object: 6, numbers: 7, ref: 8, asset: 9, text: 10 };
+export const TAG = { null: 0, false: 1, true: 2, number: 3, string: 4, array: 5, object: 6, numbers: 7, ref: 8, asset: 9, text: 10, typed: 11 };
+
+/**
+ * A buffer of a typed kind is kept as its own bytes: its elements, little-endian, as three holds them and as a model
+ * file stores them. The entry is the kind's code (one byte) then the BLAKE3 label of those bytes; its number is the
+ * count of elements. So the bytes streamed are the bytes of the buffer, and a vertex buffer read from a glTF file is
+ * labelled by exactly the bytes of that file's buffer view.
+ */
+export const TYPED_KINDS = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array'];
+const TYPED_CTORS = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array };
+const kindCode = (v) => TYPED_KINDS.indexOf(v.constructor.name) + 1;
+/** The bytes of a typed array, little-endian, in a fresh buffer of their own. */
+function littleEndianBytes(v) {
+  const bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice();
+  if (!LITTLE_HOST && v.BYTES_PER_ELEMENT > 1) for (let i = 0; i < bytes.length; i += v.BYTES_PER_ELEMENT) bytes.subarray(i, i + v.BYTES_PER_ELEMENT).reverse();
+  return bytes;
+}
+/** A typed array of kind `code` read from little-endian bytes. */
+export function typedOf(code, bytes) {
+  const Kind = TYPED_CTORS[TYPED_KINDS[code - 1]];
+  const out = new Kind(bytes.length / Kind.BYTES_PER_ELEMENT);
+  const raw = new Uint8Array(out.buffer);
+  raw.set(bytes);
+  if (!LITTLE_HOST && Kind.BYTES_PER_ELEMENT > 1) for (let i = 0; i < raw.length; i += Kind.BYTES_PER_ELEMENT) raw.subarray(i, i + Kind.BYTES_PER_ELEMENT).reverse();
+  return out;
+}
+const LITTLE_HOST = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+/**
+ * three's toJSON writes a buffer as a JS array beside its kind (`{ type: 'Float32Array', array: [...] }`, an image's
+ * `{ data, type }`, an interleaved buffer's words). Such an array is taken as that kind when it is exactly that kind's
+ * values, so the same buffer, given either way, is one canonical document with one label.
+ */
+const declaredKind = (holder, key, path) => {
+  if (/\.arrayBuffers$/.test(path)) return 'Uint32Array';
+  if ((key === 'array' || key === 'data') && TYPED_KINDS.includes(holder.type)) return holder.type;
+  return null;
+};
+function asDeclared(value, kind) {
+  if (!Array.isArray(value) || value.length <= INLINE_NUMBERS || !value.every((x) => typeof x === 'number')) return value;
+  const typed = TYPED_CTORS[kind].from(value);
+  for (let i = 0; i < value.length; i += 1) if (!Object.is(typed[i], value[i])) return value;
+  return typed;
+}
 
 /** An array of more numbers than this is an asset: its bytes are kept outside the model, named by their BLAKE3 label. */
 export const INLINE_NUMBERS = 32;
@@ -147,9 +189,19 @@ export function toCanonical(json, assets = new Map()) {
       assets.set(label, bytes);
       return intern(TAG.text, BigInt(bytes.length), Uint8Array.from(Buffer.from(label.slice(7), 'hex')), []);
     }
-    // A typed array (a buffer as three holds it) is taken as the array of its numbers, with no copy into a JS array
-    // first: each element is read as a number and written as IEEE bits, exactly as the same values in an Array are.
     const numeric = ArrayBuffer.isView(v) && !(v instanceof DataView) && !(v instanceof BigInt64Array) && !(v instanceof BigUint64Array);
+    // A typed buffer past the inline size is its own bytes, by label (TAG.typed). NaN has no canonical bits: refused.
+    if (numeric && v.length > INLINE_NUMBERS && kindCode(v) > 0) {
+      if (v instanceof Float32Array || v instanceof Float64Array) for (let i = 0; i < v.length; i += 1) if (v[i] !== v[i]) throw new Refusal('three.nan', `${path}[${i}]`, NAN);
+      const bytes = littleEndianBytes(v);
+      const label = kappa(bytes);
+      assets.set(label, bytes);
+      const text = new Uint8Array(33);
+      text[0] = kindCode(v);
+      text.set(Buffer.from(label.slice(7), 'hex'), 1);
+      return intern(TAG.typed, BigInt(v.length), text, []);
+    }
+    // A short typed array is its numbers, as the same values in an Array are.
     if (Array.isArray(v) || numeric) {
       if (v.length > 0 && (numeric || v.every((x) => typeof x === 'number'))) {
         const bytes = bigEndianBytes(v, path);
@@ -166,7 +218,7 @@ export function toCanonical(json, assets = new Map()) {
     // An object is its keys and values in turn. A key is a string entry, so a key used everywhere is written once.
     // A key that is a uuid the scene names (interleavedBuffers is keyed by its buffers' uuids) is a reference too, so it
     // is renamed with every other place that names the same object, and still finds it after generation.
-    if (isPlain(v)) return intern(TAG.object, 0n, NONE, sortedKeys(v).flatMap((k) => [ordinal.has(k) ? intern(TAG.ref, BigInt(ordinal.get(k)), NONE, []) : intern(TAG.string, 0n, enc.encode(k), []), encode(v[k], `${path}.${k}`)]));
+    if (isPlain(v)) return intern(TAG.object, 0n, NONE, sortedKeys(v).flatMap((k) => { const kind = declaredKind(v, k, path); const value = kind ? asDeclared(v[k], kind) : v[k]; return [ordinal.has(k) ? intern(TAG.ref, BigInt(ordinal.get(k)), NONE, []) : intern(TAG.string, 0n, enc.encode(k), []), encode(value, `${path}.${k}`)]; }));
     throw new Refusal('three.non-json', path, `a ${Object.prototype.toString.call(v)} value is not JSON`);
   };
 
@@ -228,7 +280,8 @@ export function validate(doc) {
   const used = new Set([doc.libsRoot, ...doc.nodes.map((n) => n.extra)]);
   doc.entries.forEach((e, i) => {
     if (e.kids.some((k) => k < 1 || k > i)) bad(`entries[${i}].kids`, 'an entry names only entries before it');
-    if (e.tag > 10) bad(`entries[${i}].tag`, 'not one of the eleven tags');
+    if (e.tag > 11) bad(`entries[${i}].tag`, 'not one of the twelve tags');
+    if (e.tag === TAG.typed && (e.text.length !== 33 || e.text[0] < 1 || e.text[0] > TYPED_KINDS.length || e.num < 1n)) bad(`entries[${i}]`, 'a typed buffer is a kind, a 32-byte label and a count');
     if ((e.tag === TAG.asset || e.tag === TAG.text) && (e.text.length !== 32 || e.num < 1n)) bad(`entries[${i}]`, 'an asset is a 32-byte label and a count');
     if (e.tag !== TAG.array && e.tag !== TAG.object && e.kids.length) bad(`entries[${i}].kids`, 'only an array or an object has parts');
     if (e.tag === TAG.object && (e.kids.length % 2 !== 0 || e.kids.some((k, at) => at % 2 === 0 && doc.entries[k - 1].tag !== TAG.string && doc.entries[k - 1].tag !== TAG.ref))) bad(`entries[${i}].kids`, 'an object is keys and values in turn, and a key is a string or a reference');
@@ -298,6 +351,17 @@ export function fromCanonical(doc, assets = new Map(), { refs = false, typed = f
         return Array.from({ length: e.text.length / 8 }, (_, k) => dv.getFloat64(k * 8));
       }
       case TAG.text: return refs ? { 'uothree:asset': `blake3:${hex(e.text)}`, kind: 'text', count: Number(e.num) } : dec.decode(assetBytes(e, 1n));
+      case TAG.typed: {
+        const label = `blake3:${hex(e.text.subarray(1))}`;
+        const kind = TYPED_KINDS[e.text[0] - 1];
+        if (refs) return { 'uothree:asset': label, kind: 'typed', type: kind, count: Number(e.num) };
+        const bytes = typeof assets === 'function' ? assets(label) : assets.get(label);
+        if (!bytes) throw new Refusal('asset.missing', label, 'the scene names an asset that was not given');
+        if (kappa(bytes) !== label) throw new Refusal('asset.label-mismatch', label, 'the bytes given are not the bytes this label names');
+        if (BigInt(bytes.length) !== e.num * BigInt(TYPED_CTORS[kind].BYTES_PER_ELEMENT)) throw new Refusal('asset.size', label, 'the asset is not the size the scene states');
+        const values = typedOf(e.text[0], bytes);
+        return typed ? values : Array.from(values);
+      }
       case TAG.asset: {
         if (refs) return { 'uothree:asset': `blake3:${hex(e.text)}`, kind: 'numbers', count: Number(e.num) };
         // An asset's numbers: an Array, or with `typed` a Float64Array, which three takes as it is.

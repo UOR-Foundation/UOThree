@@ -118,6 +118,8 @@ function rulesProjection(source, file, appDir) {
 /** The most a page may be and still open in a holospace, less room for the files the build adds. */
 const VIEW_BYTES = 4000000;
 const assetPath = (label) => `app/assets/${label.slice(7)}.bin`;
+/** The label of the asset an entry names, or null: numbers and text (tags 9, 10) are the label; a typed buffer (11) is its kind, then the label. */
+const assetLabelOf = (e) => (e.tag === 9 || e.tag === 10 ? `blake3:${Buffer.from(e.text).toString('hex')}` : e.tag === 11 ? `blake3:${Buffer.from(e.text.subarray(1)).toString('hex')}` : null);
 const flag = (args, name) => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1]; };
 const write = (appDir, files) => {
   for (const [path, text] of files) {
@@ -175,7 +177,7 @@ async function main([verb, target, ...rest]) {
     const stores = rest.flatMap((arg, i) => (arg === '--store' && rest[i + 1] ? [rest[i + 1]] : []));
     if (!stores.length) throw new Refusal('loader.store', '$', 'name at least one store the page may fetch from: --store <https address>');
     const view = join(app, 'app', 'view');
-    const meta = { name: flag(rest, '--name') ?? 'Three.js scene', label: digestOf(doc), objects: doc.nodes.length, entries: doc.entries.length, assets: doc.entries.filter((e) => e.tag === 9 || e.tag === 10).length, theorems: theoremNames(doc).length, skeleton: bytes.length };
+    const meta = { name: flag(rest, '--name') ?? 'Three.js scene', label: digestOf(doc), objects: doc.nodes.length, entries: doc.entries.length, assets: doc.entries.filter((e) => assetLabelOf(e)).length, theorems: theoremNames(doc).length, skeleton: bytes.length };
     const body = JSON.stringify({ meta, scene: label, stores }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
     mkdirSync(view, { recursive: true });
     rmSync(join(view, 'app.js'), { force: true });
@@ -200,7 +202,7 @@ async function main([verb, target, ...rest]) {
     const { doc, bytes, label } = skeletonOf(app);
     mkdirSync(into, { recursive: true });
     const objects = [[label, bytes]];
-    for (const e of doc.entries) if (e.tag === 9 || e.tag === 10) { const asset = `blake3:${Buffer.from(e.text).toString('hex')}`; objects.push([asset, readFileSync(join(app, assetPath(asset)))]); }
+    for (const e of doc.entries) { const asset = assetLabelOf(e); if (asset) objects.push([asset, readFileSync(join(app, assetPath(asset)))]); }
     // An object of more than one 1 MiB piece also gets its piece table, `<hex>.pieces`, so a page can check it as it
     // arrives. The table needs no trust: the page holds its root to the object's label before it uses it.
     const hasher = await openHasher();

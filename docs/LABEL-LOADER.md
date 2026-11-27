@@ -63,7 +63,7 @@ and as an object key. The translator renamed the value and kept the key, so
 The canonical bytes still matched, so the round-trip check did not see it.
 
 Fixed: such keys are references too, and the uuids of shared array buffers
-get ordinals like any other. The format is now `uothree/scene/4`. The corpus
+get ordinals like any other. The format was then `uothree/scene/4`; it is now `uothree/scene/5`, in which a typed buffer is its own bytes (see the README). The corpus
 check (`tool/scenes-corpus.mjs`) now also loads every generated scene with
 Three's own loader and compares object by object.
 

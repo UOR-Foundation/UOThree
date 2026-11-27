@@ -26,11 +26,21 @@ test('a typed array and an Array of the same numbers give one canonical document
   assert.deepEqual([...typedAssets.keys()], [...plainAssets.keys()]);
 });
 
-test('reading back with typed gives a Float64Array of exactly the numbers', () => {
+test('a typed buffer is its own bytes: the asset is the buffer, little-endian, and its label is theirs', () => {
+  const assets = new Map();
+  toCanonical(scene(values), assets);
+  const own = new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
+  assert.equal(assets.size, 1);
+  const [[label, bytes]] = [...assets];
+  assert.deepEqual(bytes, own);
+  assert.equal(label, kappa(own));
+});
+
+test('reading back with typed gives the buffer as its own kind, exactly', () => {
   const assets = new Map();
   const back = fromCanonical(toCanonical(scene(values), assets), assets, { typed: true });
   const array = back.geometries[0].data.attributes.position.array;
-  assert.ok(array instanceof Float64Array);
+  assert.ok(array instanceof Float32Array);
   assert.equal(array.length, values.length);
   for (let i = 0; i < values.length; i += 1) assert.ok(Object.is(array[i], values[i]), `number ${i}`);
 });

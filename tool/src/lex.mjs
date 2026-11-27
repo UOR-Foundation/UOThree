@@ -94,8 +94,9 @@ definition{
   result: Bool,
   body: ${all([
     '(kidsBefore (project entry kids) index)',
-    '((project entry tag) <=? 10)',
+    '((project entry tag) <=? 11)',
     '((not (((project entry tag) =? 9) || ((project entry tag) =? 10))) || (((prim length (project entry text) : Nat) =? 32) && (1 <=? (project entry num))))',
+    '((not ((project entry tag) =? 11)) || (((prim length (project entry text) : Nat) =? 33) && (1 <=? (project entry num))))',
     '(notNan (project entry num))',
     '((not ((project entry tag) =? 8)) || ((1 <=? (project entry num)) && ((project entry num) <=? (uidCount))))',
   ])}

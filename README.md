@@ -37,7 +37,8 @@ npx prism-code lock && npx prism-code build && npx prism-code verify
 | Part | Three.js side | LexLean side | Guarantee |
 | --- | --- | --- | --- |
 | Scene | Everything `scene.toJSON()` writes | A table of nodes and a table of entries addressed by content | Exact round trip, tested; well-formedness proved |
-| Vertex buffers | Arrays of more than 32 numbers | A BLAKE3 label and a count; bytes in a file named by the label | Bytes that are not the label's are refused |
+| Vertex buffers | Typed buffers (`Float32Array`, `Uint16Array`…) of more than 32 elements | Their kind, a count, and the BLAKE3 label of their own bytes, little-endian: the bytes three holds and a model file stores | The same buffer, typed or as its declared array, is one label; bytes that are not the label's are refused |
+| Other number arrays | Arrays of more than 32 numbers with no declared kind (animation tracks) | A BLAKE3 label and a count; big-endian IEEE doubles | Bytes that are not the label's are refused |
 | Whole-number rules | Functions over `bigint` | Definitions over `Nat` | Each `console.assert` proved as a theorem |
 | Number rules | Functions over `number` | Definitions over an exact IEEE 754 model | The same; the model agrees with the machine on 520,000 tested cases |
 | Everything else | Shaders, objects, loops, callbacks, trigonometry | Nothing | Listed in `frontier.toml` with a reason |
