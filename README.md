@@ -1,6 +1,14 @@
+![UOThree: Three.js and LexLean](assets/readme-banner.webp)
+
 # UOThree
 
-Canonical translation between Three.js and LexLean, in both directions.
+**Canonical translation between Three.js and LexLean, in both directions.**
+
+[Try it](#try-it) · [Translation guarantees](#what-is-translated) ·
+[Corpus results](#on-real-threejs) · [Tool reference](tool/README.md) ·
+[Conformance](CONFORMANCE.md) · [Checks](#checks)
+
+[PNG banner fallback](assets/readme-banner.png)
 
 A Three.js scene, and the rules a Three.js app keeps beside it, become a
 LexLean model that Lean's kernel proves. The model becomes Three.js again,
@@ -17,8 +25,14 @@ to Rust. The project is itself a Prism app, started with
 
 ## Try it
 
+Use a disposable checkout with Git, Node.js 22 and npm. The locked
+`tool/package-lock.json` selects Three.js r187 and prism-code 0.11.5.
+The projection commands write model files in the checkout.
+
 ```sh
-cd tool && npm install && cd ..
+git clone https://github.com/UOR-Foundation/UOThree.git
+cd UOThree
+(cd tool && npm ci)
 
 # a scene: Three.js -> LexLean -> Three.js
 node tool/cli.mjs project tool/fixtures/demo.mjs --into .
@@ -29,8 +43,15 @@ node tool/cli.mjs project-rules tool/fixtures/game-rules.js --into .
 node tool/cli.mjs generate-rules . --out rules.mjs
 
 # prove it
-npx prism-code lock && npx prism-code build && npx prism-code verify
+node tool/node_modules/prism-code/bin/prism-code.mjs lock
+node tool/node_modules/prism-code/bin/prism-code.mjs build . --json
+node tool/node_modules/prism-code/bin/prism-code.mjs verify . --json
 ```
+
+The expected outputs are `scene.json` and `rules.mjs`. The verification
+step checks the generated model; it does not prove rendering or the
+translator itself. Use the [tool reference](tool/README.md) for refusals
+and detailed limits.
 
 ## What is translated
 
@@ -41,7 +62,7 @@ npx prism-code lock && npx prism-code build && npx prism-code verify
 | Other number arrays | Arrays of more than 32 numbers with no declared kind (animation tracks) | A BLAKE3 label and a count; big-endian IEEE doubles | Bytes that are not the label's are refused |
 | Whole-number rules | Functions over `bigint` | Definitions over `Nat` | Each `console.assert` proved as a theorem |
 | Number rules | Functions over `number` | Definitions over an exact IEEE 754 model | The same; the model agrees with the machine on 520,000 tested cases |
-| Everything else | Shaders, objects, loops, callbacks, trigonometry | Nothing | Listed in `frontier.toml` with a reason |
+| Everything else | Shaders, objects, general loops, callbacks, trigonometry | Nothing | Listed in `frontier.toml` with a reason |
 
 ## The app itself
 
@@ -50,8 +71,8 @@ The Prism app is UOThree's routing table, written in LexLean
 answers the kind that type has in a scene model, or refuses it:
 
 ```sh
-npx prism-code run app/.prism/build/uothree.holo --input Mesh            # kind 13
-npx prism-code run app/.prism/build/uothree.holo --input MyCustomObject  # refused three.unknown-type
+node tool/node_modules/prism-code/bin/prism-code.mjs run app/.prism/build/uothree.holo --input Mesh            # kind 13
+node tool/node_modules/prism-code/bin/prism-code.mjs run app/.prism/build/uothree.holo --input MyCustomObject  # refused three.unknown-type
 ```
 
 The translator reads its type table out of that same model
@@ -81,8 +102,8 @@ comparing bytes yet.
 ## On real Three.js
 
 [docs/CORPUS.md](docs/CORPUS.md) has the measurements on Three.js r187's own
-examples. In short: 28 of 28 scenes taken from the example pages translate
-exactly, and of 2,848 functions in the 620 examples, 3 lift. The examples
+examples. In short: 28 of 28 captured scenes round-trip exactly as JSON (not a rendered-image
+comparison), and of 2,848 functions in the 620 examples, 3 lift. The examples
 build and draw scenes; they hold almost no rules.
 
 ## Where things are
@@ -99,11 +120,14 @@ build and draw scenes; they hold almost no rules.
 ## Checks
 
 ```sh
-cd tool && npm test          # 42 tests
-npx prism-code verify        # 31 theorems, Lean's kernel; 9 vectors replayed
-node tool/defects.mjs        # 9 planted defects, each caught
+(cd tool && npm test)        # 42 tests in the recorded baseline
+node tool/node_modules/prism-code/bin/prism-code.mjs build . --json
+node tool/node_modules/prism-code/bin/prism-code.mjs verify . --json
+node tool/cli.mjs check tool/fixtures/demo.mjs --against .
+node tool/cli.mjs check-rules tool/fixtures/game-rules.js --against .
+node tool/defects.mjs        # 9 planted defects in the recorded baseline
 ```
 
 ## License
 
-MIT OR Apache-2.0.
+[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE).
