@@ -1,7 +1,11 @@
 # uothree
 
-Canonical translation between Three.js scenes and LexLean models. The scene
-part only: behaviour is not translated yet.
+Canonical translation between Three.js scenes, supported JavaScript rules
+and LexLean models. Scene and rule commands have distinct guarantees;
+rendering and unsupported behavior are outside the model.
+
+See the [project README](../README.md) for installation and the locked
+verification procedure.
 
 ```
 node tool/cli.mjs project <scene.json | scene.mjs> --into <prism-app>
@@ -12,7 +16,8 @@ node tool/cli.mjs check <scene.json | scene.mjs> --against <prism-app>
 A `scene.json` is what `scene.toJSON()` returns. A `scene.mjs` exports a
 function returning a `THREE.Scene`; `project` and `check` run it.
 
-After `project`: `npx prism-code lock`, then `npx prism-code build`.
+After `project`, use the locked prism-code installation described in the
+[project README](../README.md) to refresh the lock and build.
 
 ## What it does
 
